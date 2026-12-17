@@ -8,6 +8,14 @@ rustup=$(type -P rustup || true)
 if [[ -z $rustup ]]; then
     rustup="$cargo_bin/rustup"
     if [[ ! -x $rustup ]]; then
+        # rustup-init installs rustup itself and the proxies in TOOLS and DUP_TOOLS.
+        for tool in rustup rustc rustdoc cargo rust-lldb rust-gdb rust-gdbgui rls \
+                    cargo-clippy clippy-driver cargo-miri rust-analyzer rustfmt cargo-fmt; do
+            if [[ -e $cargo_bin/$tool || -L $cargo_bin/$tool ]]; then
+                echo "Rustup-installatie afgebroken: $cargo_bin/$tool bestaat al." >&2
+                exit 1
+            fi
+        done
         installer=$(mktemp)
         trap 'rm -f "$installer"' EXIT
         curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs -o "$installer"
