@@ -1,0 +1,4 @@
+[package]
+name = "labpilot-core"
+version.workspace = true
+edition.workspace = true

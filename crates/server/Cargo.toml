@@ -1,0 +1,4 @@
+[package]
+name = "labpilot-server"
+version.workspace = true
+edition.workspace = true

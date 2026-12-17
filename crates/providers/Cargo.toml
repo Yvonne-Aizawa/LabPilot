@@ -1,0 +1,4 @@
+[package]
+name = "labpilot-providers"
+version.workspace = true
+edition.workspace = true
