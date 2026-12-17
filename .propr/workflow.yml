@@ -3,7 +3,7 @@ hooks:
   timeout_ms: 600000
 
 validation:
-  - cargo fmt --all -- --check
-  - cargo build --workspace --locked
-  - cargo clippy --workspace --all-targets --locked -- -D warnings
-  - cargo test --workspace --locked
+  - bash .propr/cargo.sh fmt --all -- --check
+  - bash .propr/cargo.sh build --workspace --locked
+  - bash .propr/cargo.sh clippy --workspace --all-targets --locked -- -D warnings
+  - bash .propr/cargo.sh test --workspace --locked
