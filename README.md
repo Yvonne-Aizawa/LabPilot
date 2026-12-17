@@ -24,11 +24,12 @@ De voorgestelde stack bestaat uit Rust, Axum, SQLite, SvelteKit en TypeScript. D
 
 De Cargo-workspace bevat drie crates. In `crates/core` staat de gedeelde domeinlogica, in `crates/providers` komen de concrete koppelingen met beheerde systemen en `crates/server` bevat het uitvoerbare programma. De kern kan zelfstandig worden gebouwd en getest.
 
-Gebruik de stabiele Rust-toolchain met Cargo, rustfmt en Clippy. Met rustup stel je die vanuit de hoofdmap als volgt in.
+De versie en onderdelen staan in `rust-toolchain.toml`. Voer op Linux vanuit de hoofdmap de setup uit als gewone gebruiker. Hiervoor zijn Bash, curl en een schrijfbare map op het bestaande PATH nodig. Voor de eerste installatie is uitgaand HTTPS-verkeer naar `sh.rustup.rs` en `static.rust-lang.org` nodig. Verwijder een eerder ingestelde lokale override met `rustup override unset`.
 
 ```sh
-rustup toolchain install stable --component rustfmt --component clippy
-rustup override set stable
+bash .propr/setup.sh
+rustc --version
+cargo --version
 ```
 
 Voer de volgende opdrachten uit vanuit de hoofdmap. Ze werken zonder homelab of inloggegevens.
@@ -42,3 +43,7 @@ cargo run --locked -p labpilot-server -- --version
 ```
 
 De laatste opdracht start de server, toont de pakketnaam en versie en sluit direct af.
+
+## Testen in ProPR
+
+Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Na afloop voert ProPR de vier controles voor opmaak, compilatie, Clippy en tests afzonderlijk uit. ProPR leest `.propr/workflow.yml` van de basisbranch. Controleer bij de eerste nieuwe taak na de merge de toolchain in het hooklog en de vier validatieresultaten in het taakoverzicht.
