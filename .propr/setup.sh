@@ -15,9 +15,12 @@ if [[ -z $rustup ]]; then
     fi
 fi
 
-# Rustup reads the repository toolchain and installs missing components.
-"$rustup" toolchain install --no-self-update
+if [[ $rustup != /* ]]; then
+    rustup="$PWD/$rustup"
+fi
+
 channel=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+"$rustup" toolchain install "$channel" --no-self-update --profile minimal --component rustfmt --component clippy
 IFS=: read -ra directories <<< "$PATH"
 for tool in rustup rustc cargo rustfmt cargo-fmt clippy-driver cargo-clippy; do
     existing=$(type -P "$tool" || true)
