@@ -47,14 +47,11 @@ rm cargo/bin/rustdoc
 
 cp tools/rustup cargo/bin/rustup
 
-for source in tools tools-first cargo/bin; do
+for source in tools cargo/bin; do
     mkdir "$fixture/proxies-${source##*/}"
     proxies="$fixture/proxies-${source##*/}"
     search="$proxies:$fixture/bin"
-    if [[ $source == tools-first ]]; then
-        source=tools
-        search="tools:$search"
-    elif [[ $source == tools ]]; then
+    if [[ $source == tools ]]; then
         search="$search:tools"
     fi
     PATH="$search" CARGO_HOME=cargo bash .propr/setup.sh
@@ -62,4 +59,39 @@ for source in tools tools-first cargo/bin; do
         [[ $(readlink "$proxies/$tool") == /* && $proxies/$tool -ef $source/rustup ]]
     done
     (cd bin && PATH="$search" bash -ec 'rustup --version && cargo --version && rustc --version')
+done
+
+# A later absolute proxy must stay ahead of directory-local competitors after cd.
+published=(rustup rustc cargo rustfmt cargo-fmt clippy-driver cargo-clippy)
+mv tools proxy-source
+mkdir -p managed other/tools
+for tool in "${published[@]}"; do
+    ln proxy-source/rustup "managed/$tool"
+    cp original-cargo "other/$tool"
+    chmod +x "other/$tool"
+    cp original-cargo "other/tools/$tool"
+    chmod +x "other/tools/$tool"
+done
+for entry in tools ''; do
+    proxies="$fixture/early-${entry:-empty}"
+    mkdir "$proxies"
+    search="$proxies:$entry:$fixture/managed:$fixture/bin"
+    PATH="$search" CARGO_HOME=cargo bash .propr/setup.sh
+    (cd other && PATH="$search" bash -ec '
+        for tool do
+            [[ $(type -P "$tool") -ef ../managed/rustup ]]
+            "$tool" --version
+        done
+    ' bash "${published[@]}")
+    if PATH="$entry:$fixture/managed:$fixture/bin" CARGO_HOME=cargo bash .propr/setup.sh 2>error; then
+        echo "Setup unexpectedly accepted a leading directory-dependent PATH entry" >&2
+        exit 1
+    fi
+    grep -F 'Geen vrije plek voor rustup' error
+done
+
+mkdir unused
+PATH="$fixture/unused:$fixture/managed:tools:$fixture/bin" CARGO_HOME=cargo bash .propr/setup.sh
+for tool in "${published[@]}"; do
+    [[ ! -L unused/$tool ]]
 done

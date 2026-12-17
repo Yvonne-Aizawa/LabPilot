@@ -30,29 +30,27 @@ fi
 channel=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
 "$rustup" toolchain install "$channel" --no-self-update --profile minimal --component rustfmt --component clippy
 IFS=: read -ra directories <<< "$PATH"
-absolute_path=
+stable_path=
 for directory in "${directories[@]}"; do
-    if [[ $directory == /* ]]; then
-        absolute_path="${absolute_path:+$absolute_path:}$directory"
-    fi
+    [[ $directory == /* ]] || break
+    stable_path="${stable_path:+$stable_path:}$directory"
 done
 for tool in rustup rustc cargo rustfmt cargo-fmt clippy-driver cargo-clippy; do
-    existing=$(type -P "$tool" || true)
-    if [[ $existing == /* && $existing -ef $rustup ]]; then
+    if [[ -n $stable_path && $(PATH="$stable_path" type -P "$tool") -ef $rustup ]]; then
         continue
     fi
     for directory in "${directories[@]}"; do
-        if [[ -n $existing && $existing == "$directory/$tool" && ! $existing -ef $rustup ]]; then
+        [[ $directory == /* ]] || break
+        if [[ -f $directory/$tool && -x $directory/$tool ]]; then
             break
         fi
-        if [[ $directory == /* && -d $directory && -w $directory && -x $directory &&
+        if [[ -d $directory && -w $directory && -x $directory &&
               ! -e $directory/$tool && ! -L $directory/$tool ]]; then
             ln -s "$rustup" "$directory/$tool"
             break
         fi
     done
-    if [[ -z $absolute_path || ! $(PATH="$absolute_path" type -P "$tool") -ef $rustup ||
-          ! $(type -P "$tool") -ef $rustup ]]; then
+    if [[ -z $stable_path || ! $(PATH="$stable_path" type -P "$tool") -ef $rustup ]]; then
         echo "Geen vrije plek voor $tool op PATH vóór een eventuele bestaande tool." >&2
         exit 1
     fi
