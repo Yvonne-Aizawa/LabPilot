@@ -104,6 +104,10 @@ bash .propr/cargo.sh run --locked -p labpilot-server -- init-admin beheerder
 
 Typ het wachtwoord bij de verborgen terminalprompt. De opdracht gebruikt Argon2id met een willekeurige salt en weigert initialisatie zodra er een gebruiker bestaat.
 
+Start de Rust-server met dezelfde database en volg **Frontend starten**. Open het Vite-adres, vul `beheerder` en het gekozen wachtwoord in en kies **Inloggen**. De serverstatus toont je gebruikersnaam en rol. Ververs de pagina om de sessie te hervatten. Kies **Uitloggen** om de sessie in te trekken.
+
+De frontend gebruikt hiervoor de volgende API-verzoeken.
+
 1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401.
 2. Stuur de cookie mee met `GET /api/v1/auth/me` voor de interne `id`, `username` en actuele `role`. Zonder geldige sessie volgt 401.
 3. Stuur de cookie en `X-LabPilot-CSRF: 1` mee met `POST /api/v1/auth/logout`. Bij HTTP 204 is de sessie ingetrokken en wist de client de cookie. De verplichte header op alle schrijfverzoeken voorkomt cross-origin formulierverzoeken. Sta op een reverse proxy geen cross-origin verzoeken met deze header toe.
