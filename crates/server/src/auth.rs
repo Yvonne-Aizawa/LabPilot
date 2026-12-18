@@ -22,6 +22,9 @@ use std::{
 };
 use utoipa::ToSchema;
 
+// Both 2048-byte fields can expand sixfold when JSON escapes control characters.
+pub(crate) const CREDENTIAL_PAIR_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(32 * 1024);
+
 const SESSION_SECONDS: u32 = 8 * 3600;
 pub(crate) const INTERNAL: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
@@ -61,10 +64,9 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
             )
         };
     Router::new()
-        // Both 2048-byte fields can expand sixfold when JSON escapes control characters.
         .route(
             "/api/v1/auth/login",
-            post(login).layer(DefaultBodyLimit::max(32 * 1024)),
+            post(login).layer(CREDENTIAL_PAIR_LIMIT),
         )
         .route("/api/v1/auth/logout", post(logout))
         .route_layer(middleware::from_fn(csrf))
@@ -73,7 +75,10 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
             Action::View,
         ))
         .merge(protected(
-            Router::new().route("/api/v1/auth/password", post(users::change_password)),
+            Router::new().route(
+                "/api/v1/auth/password",
+                post(users::change_password).layer(CREDENTIAL_PAIR_LIMIT),
+            ),
             Action::ChangePassword,
         ))
         .merge(protected(users::routes(), Action::ManageUsers))

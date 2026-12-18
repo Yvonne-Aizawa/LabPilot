@@ -431,3 +431,31 @@ async fn login_accepts_escaped_credentials_after_separate_updates() {
     );
     login_cookie(&app, &username, &reset_password).await;
 }
+
+#[tokio::test]
+async fn create_and_change_password_accept_two_maximally_escaped_fields() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "old".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "old").await;
+    let username = "\x01".repeat(2048);
+    let password = "\x02".repeat(2048);
+    let create = json!({"username": username, "password": password, "role": "viewer"});
+    assert_eq!(
+        api(&app, "POST", "users", true, &admin, create)
+            .await
+            .status(),
+        201
+    );
+
+    let viewer = login_cookie(&app, &username, &password).await;
+    let new_password = "\x03".repeat(2048);
+    let change = json!({"current_password": password, "new_password": new_password});
+    assert_eq!(
+        request(&app, "password", true, &viewer, change)
+            .await
+            .status(),
+        204
+    );
+    login_cookie(&app, &username, &new_password).await;
+}

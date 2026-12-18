@@ -1,4 +1,4 @@
-use crate::auth::{Auth, Identity, INTERNAL};
+use crate::auth::{Auth, Identity, CREDENTIAL_PAIR_LIMIT, INTERNAL};
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     extract::{Path, State},
@@ -43,7 +43,10 @@ impl Role {
 
 pub(crate) fn routes() -> Router<Auth> {
     Router::new()
-        .route("/api/v1/users", get(list).post(create))
+        .route(
+            "/api/v1/users",
+            post(create).layer(CREDENTIAL_PAIR_LIMIT).get(list),
+        )
         .route("/api/v1/users/{id}", get(details).patch(update))
         .route("/api/v1/users/{id}/password", post(reset))
 }
