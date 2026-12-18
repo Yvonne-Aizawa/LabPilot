@@ -22,7 +22,7 @@ De voorgestelde stack bestaat uit Rust, Axum, SQLite, SvelteKit en TypeScript. D
 
 ## Lokaal ontwikkelen
 
-De Cargo-workspace bevat drie crates. In `crates/core` staat de gedeelde domeinlogica, in `crates/providers` komen de concrete koppelingen met beheerde systemen en `crates/server` bevat het uitvoerbare programma. De kern kan zelfstandig worden gebouwd en getest.
+De Cargo-workspace bevat vier crates. De SQLite-opslag staat in `crates/database`. In `crates/core` staat de gedeelde domeinlogica, in `crates/providers` komen de concrete koppelingen met beheerde systemen en `crates/server` bevat het uitvoerbare programma. De kern kan zelfstandig worden gebouwd en getest.
 
 De versie en onderdelen staan in `rust-toolchain.toml`. Voer op Linux vanuit de hoofdmap de setup uit als gewone gebruiker. Hiervoor zijn Bash en curl nodig, plus een schrijfbare Rustup/Cargo-installatiemap. Er is geen schrijfbare map op het bestaande PATH nodig. Voor de eerste installatie is uitgaand HTTPS-verkeer naar `sh.rustup.rs` en `static.rust-lang.org` nodig. De Cargo-wrapper gebruikt altijd de vastgelegde toolchain, onafhankelijk van een lokale override.
 
@@ -66,6 +66,18 @@ curl -fsS http://127.0.0.1:8080/api/v1/openapi.json
 ```
 
 Open `http://127.0.0.1:8080/docs` in een browser om de gedocumenteerde verzoeken lokaal uit te voeren. Stop de server met Ctrl+C of op Unix met SIGTERM. Lopende verzoeken worden eerst afgerond.
+
+## SQLite en migraties
+
+Bij de eerste start maakt de server `labpilot.db` in de huidige werkmap aan. Met `LABPILOT_DATABASE_URL` kies je een ander bestand. De standaardwaarde is `sqlite://labpilot.db`. Zorg dat de bovenliggende map bestaat en schrijfbaar is.
+
+```sh
+LABPILOT_DATABASE_URL=sqlite:///tmp/labpilot.db bash .propr/cargo.sh run --locked -p labpilot-server
+```
+
+De server gebruikt WAL en controleert foreign keys op elke verbinding. Vóór het openen van de HTTP-poort voert SQLx openstaande migraties uit. Bij een fout stopt de server met een melding. Met `--version` blijft de database onaangeroerd.
+
+Voeg voor elke schemawijziging een bestand `migrations/<versie>_<omschrijving>.sql` toe met een uniek, oplopend nummer, bijvoorbeeld `0002_locaties.sql`. Laat eerder toegepaste migraties intact. Bouw en start de server opnieuw om de ingebouwde migraties uit te voeren. SQLx registreert de versies en controlesommen in `_sqlx_migrations`.
 
 ## Testen in ProPR
 
