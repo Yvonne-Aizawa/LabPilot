@@ -21,8 +21,10 @@ fn setting<T: FromStr>(name: &str, default: T, expected: &str) -> io::Result<T> 
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--version")) {
-        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+    if let Some(argument) = env::args_os().nth(1) {
+        if argument == "--version" {
+            println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        }
         return Ok(());
     }
 
