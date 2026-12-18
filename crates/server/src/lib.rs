@@ -51,7 +51,7 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
-pub fn router() -> Router {
+pub fn router(database: sqlx::SqlitePool, secure: bool) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/version", get(version))
@@ -60,5 +60,6 @@ pub fn router() -> Router {
             get(|| async { Json(Api::openapi()) }),
         )
         .route("/docs", get(|| async { Html(include_str!("docs.html")) }))
+        .merge(auth::routes(database, secure))
         .layer(middleware::from_fn(log_request))
 }

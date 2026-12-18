@@ -19,6 +19,19 @@ fn setting<T: FromStr>(name: &str, default: T, expected: &str) -> io::Result<T> 
     })
 }
 
+async fn open_database() -> io::Result<sqlx::SqlitePool> {
+    let database_url = setting(
+        "LABPILOT_DATABASE_URL",
+        labpilot_database::DEFAULT_URL.to_owned(),
+        "een SQLite-URL",
+    )?;
+    labpilot_database::open(&database_url).await.map_err(|err| {
+        io::Error::other(format!(
+            "Initialiseren of migreren van de SQLite-database mislukt: {err}"
+        ))
+    })
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -47,6 +60,11 @@ async fn main() -> io::Result<()> {
         .json()
         .with_max_level(tracing::Level::INFO)
         .init();
+    if let Some(username) = admin {
+        let database = open_database().await?;
+        let password = rpassword::prompt_password("Wachtwoord: ")?;
+        return labpilot_server::auth::init_admin(&database, username, password).await;
+    }
     let host = setting(
         "LABPILOT_HOST",
         IpAddr::from([127, 0, 0, 1]),
@@ -54,22 +72,7 @@ async fn main() -> io::Result<()> {
     )?;
     let port = setting("LABPILOT_PORT", 8080u16, "een poortnummer van 0 tot 65535")?;
     let address = SocketAddr::new(host, port);
-    let database_url = setting(
-        "LABPILOT_DATABASE_URL",
-        labpilot_database::DEFAULT_URL.to_owned(),
-        "een SQLite-URL",
-    )?;
-    let database = labpilot_database::open(&database_url)
-        .await
-        .map_err(|err| {
-            io::Error::other(format!(
-                "Initialiseren of migreren van de SQLite-database mislukt: {err}"
-            ))
-        })?;
-    if let Some(username) = admin {
-        let password = rpassword::prompt_password("Wachtwoord: ")?;
-        return labpilot_server::auth::init_admin(&database, username, password).await;
-    }
+    let database = open_database().await?;
     let secure = setting("LABPILOT_SECURE_COOKIE", false, "true of false")?;
     let listener = TcpListener::bind(address).await.map_err(|err| {
         io::Error::new(err.kind(), format!("Luisteren op {address} mislukt: {err}"))
@@ -101,8 +104,7 @@ async fn main() -> io::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
-    let app =
-        labpilot_server::router().merge(labpilot_server::auth::routes(database.clone(), secure));
+    let app = labpilot_server::router(database.clone(), secure);
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             shutdown.await;
