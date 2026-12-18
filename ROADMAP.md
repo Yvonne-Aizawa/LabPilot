@@ -31,7 +31,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 - [x] Richt SQLite en versiegebonden databasemigraties in.
 - [x] Implementeer authenticatie, gebruikersbeheer en autorisatie voor beheeracties.
 - [ ] Versleutel toegangsgegevens en houd sleutels en tokens buiten de logs.
-- [ ] Definieer een provider-interface en een gesimuleerde provider.
+- [x] Definieer een provider-interface en een gesimuleerde provider.
 - [ ] Maak een wachtrij voor achtergrondtaken met status, foutmelding en auditlog.
 - [ ] Ondersteun installatie via Docker Compose en als systemd-service.
 - [x] Automatiseer builds en tests met GitHub Actions.

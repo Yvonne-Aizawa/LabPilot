@@ -2,3 +2,9 @@
 name = "labpilot-providers"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+labpilot-core = { path = "../core" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
