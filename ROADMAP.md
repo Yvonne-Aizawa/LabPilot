@@ -34,7 +34,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 - [ ] Definieer een provider-interface en een gesimuleerde provider.
 - [ ] Maak een wachtrij voor achtergrondtaken met status, foutmelding en auditlog.
 - [ ] Ondersteun installatie via Docker Compose en als systemd-service.
-- [ ] Automatiseer builds en tests met GitHub Actions.
+- [x] Automatiseer builds en tests met GitHub Actions.
 
 **Praktijktest** — Start met een lege database, meld je aan en voer een gesimuleerde taak uit. Controleer na een herstart of de status en het auditlog behouden zijn.
 

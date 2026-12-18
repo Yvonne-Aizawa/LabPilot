@@ -26,22 +26,23 @@ De Cargo-workspace bevat vier crates. De SQLite-opslag staat in `crates/database
 
 De versie en onderdelen staan in `rust-toolchain.toml`. Voer op Linux vanuit de hoofdmap de setup uit als gewone gebruiker. Hiervoor zijn Bash en curl nodig, plus een schrijfbare Rustup/Cargo-installatiemap. Er is geen schrijfbare map op het bestaande PATH nodig. Voor de eerste installatie is uitgaand HTTPS-verkeer naar `sh.rustup.rs` en `static.rust-lang.org` nodig. De Cargo-wrapper gebruikt altijd de vastgelegde toolchain, onafhankelijk van een lokale override.
 
+## GitHub Actions en lokaal testen
+
+De workflow `CI` voert de job `Build en tests` uit bij pull requests naar `main`, bij pushes op `main` en bij een handmatige start via **Actions → CI → Run workflow**. Een nieuwe commit op een pull request annuleert de vorige run voor die PR.
+
+Voer de volgende opdrachten uit vanuit de hoofdmap om de CI-controles lokaal te herhalen. De documentatietest gebruikt Node.js 22 LTS. De tests werken zonder homelab, inloggegevens of externe database. Bij een lege Cargo-cache haalt Cargo de dependencies uit `Cargo.lock` op.
+
 ```sh
+bash .propr/test-setup.sh
 bash .propr/setup.sh
-bash .propr/cargo.sh --version
-```
-
-Voer de volgende opdrachten uit vanuit de hoofdmap. Ze werken zonder homelab of inloggegevens.
-
-```sh
 bash .propr/cargo.sh fmt --all -- --check
 bash .propr/cargo.sh build --workspace --locked
 bash .propr/cargo.sh clippy --workspace --all-targets --locked -- -D warnings
 bash .propr/cargo.sh test --workspace --locked
-bash .propr/cargo.sh run --locked -p labpilot-server -- --version
+node --test crates/server/tests/docs.test.mjs
 ```
 
-De laatste opdracht start de server, toont de pakketnaam en versie en sluit direct af.
+Toon de pakketnaam en versie met `bash .propr/cargo.sh run --locked -p labpilot-server -- --version`.
 
 ## HTTP-server starten
 
