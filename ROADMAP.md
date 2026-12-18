@@ -27,7 +27,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 
 - [x] Maak een Rust-workspace met afzonderlijke modules voor kernlogica, server en providers.
 - [x] Bouw een REST API met Axum en publiceer de OpenAPI-specificatie.
-- [ ] Verbind de SvelteKit-frontend in TypeScript met de API.
+- [x] Verbind de SvelteKit-frontend in TypeScript met de API.
 - [x] Richt SQLite en versiegebonden databasemigraties in.
 - [x] Implementeer authenticatie, gebruikersbeheer en autorisatie voor beheeracties.
 - [ ] Versleutel toegangsgegevens en houd sleutels en tokens buiten de logs.

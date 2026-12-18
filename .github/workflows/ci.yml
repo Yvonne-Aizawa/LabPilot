@@ -59,3 +59,19 @@ jobs:
 
       - name: Documentatie-interface testen
         run: node --test crates/server/tests/docs.test.mjs
+
+      - name: Frontend-dependencies installeren
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend-types controleren
+        working-directory: frontend
+        run: npm run check
+
+      - name: Frontend testen
+        working-directory: frontend
+        run: npm test
+
+      - name: Frontend bouwen
+        working-directory: frontend
+        run: npm run build

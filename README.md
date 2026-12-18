@@ -68,6 +68,20 @@ curl -fsS http://127.0.0.1:8080/api/v1/openapi.json
 
 Open `http://127.0.0.1:8080/docs` in een browser om de gedocumenteerde verzoeken lokaal uit te voeren. Stop de server met Ctrl+C of op Unix met SIGTERM. Lopende verzoeken worden eerst afgerond.
 
+## Frontend starten
+
+Start de Rust-server zoals hierboven. Start daarna de SvelteKit-frontend met Node.js `^22.17.0 || >=24` in een tweede terminal.
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open het lokale adres dat Vite toont (standaard `http://localhost:5173`). De browser vraagt `/health` en `/api/v1/version` op via dezelfde origin. De ontwikkelproxy stuurt deze verzoeken naar `http://127.0.0.1:8080`. Gebruik bijvoorbeeld `LABPILOT_BACKEND_URL=http://127.0.0.1:9000 npm run dev` als de backend op poort 9000 draait.
+
+Voer vanuit `frontend/` de controles uit met `npm run check`, `npm test` en `npm run build`. De build heeft geen draaiende backend nodig. Serveer in productie de bestanden uit `frontend/build/` en laat de reverse proxy op dezelfde origin exact `/health` en alle paden onder `/api/` met behoud van pad en origin doorsturen naar de Rust-server.
+
 ## SQLite en migraties
 
 Bij de eerste start maakt de server `labpilot.db` in de huidige werkmap aan. Met `LABPILOT_DATABASE_URL` kies je een ander bestand. De standaardwaarde is `sqlite://labpilot.db`. Zorg dat de bovenliggende map bestaat en schrijfbaar is.
