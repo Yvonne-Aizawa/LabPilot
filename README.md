@@ -166,3 +166,25 @@ De hook `.propr/setup-browser.sh` controleert of Chromium start. Op de Debian-ag
 ProPR leest `.propr/workflow.yml` van de basisbranch. Controleer bij de eerste frontendtaak na de merge de toolchain in het hooklog en de afzonderlijke Rust- en frontendstappen in het taakoverzicht.
 
 De setup en wrapper kunnen zonder Rust-download worden gecontroleerd met `bash .propr/test-setup.sh`. Deze regressietest simuleert Rustup buiten PATH en controleert argument- en foutdoorgifte.
+
+### Sleutel voor providergegevens
+
+De interne provideropslag leest bij het openen het bestand uit
+`LABPILOT_MASTER_KEY_FILE`. Maak dit eenmalig aan als de servicegebruiker
+in een privémap buiten de databasemap. Voorbeeld voor een nieuwe installatie:
+
+```bash
+export LABPILOT_MASTER_KEY_FILE=/var/lib/labpilot-keys/master.key
+(umask 077; set -C; openssl rand 32 > "$LABPILOT_MASTER_KEY_FILE")
+```
+
+Stel dit pad ook in voor het serviceproces. Het bestand bevat precies 32
+willekeurige binaire bytes. Gebruik bestandsmodus 0600 en mapmodus 0700.
+De eerste opening koppelt de database aan de sleutel. Bij een ontbrekende,
+ongeldige of afwijkende sleutel blijft de provideropslag gesloten. Lokale
+accounts en sessies werken onafhankelijk van de sleutel.
+
+Bewaar een beveiligde back-up van het sleutelbestand apart van de consistente
+SQLite-back-up. Herstel beide als paar, met dezelfde eigenaar en rechten,
+en stel het sleutelpad opnieuw in. Overschrijven of verliezen van de enige
+sleutel maakt bestaande providergegevens onleesbaar.
