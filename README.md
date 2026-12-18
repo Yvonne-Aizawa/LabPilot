@@ -78,7 +78,7 @@ LABPILOT_DATABASE_URL=sqlite:///tmp/labpilot.db bash .propr/cargo.sh run --locke
 
 De server gebruikt WAL en controleert foreign keys op elke verbinding. Vóór het openen van de HTTP-poort voert SQLx openstaande migraties uit. Bij een fout stopt de server met een melding. Met `--version` blijft de database onaangeroerd.
 
-Voeg voor elke schemawijziging een bestand `migrations/<versie>_<omschrijving>.sql` toe met een uniek, oplopend nummer, bijvoorbeeld `0003_locaties.sql`. Laat eerder toegepaste migraties intact. Bouw en start de server opnieuw om de ingebouwde migraties uit te voeren. SQLx registreert de versies en controlesommen in `_sqlx_migrations`.
+Voeg voor elke schemawijziging een bestand `migrations/<versie>_<omschrijving>.sql` toe. Zoek het hoogste versienummer in `migrations/` en tel er één bij op. Als `0003_user_roles.sql` de hoogste versie is, heet een nieuwe migratie voor locaties bijvoorbeeld `0004_locaties.sql`. Laat bestaande migraties intact. Bouw en start de server opnieuw om de ingebouwde migraties uit te voeren. SQLx registreert de versies en controlesommen in `_sqlx_migrations`.
 
 ## Lokale authenticatie
 
@@ -90,9 +90,11 @@ bash .propr/cargo.sh run --locked -p labpilot-server -- init-admin beheerder
 
 Typ het wachtwoord bij de verborgen terminalprompt. De opdracht gebruikt Argon2id met een willekeurige salt en weigert initialisatie zodra er een gebruiker bestaat.
 
-1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401. Per serverproces zijn er maximaal tien inlogpogingen per schuivende minuut per IP-adres van de directe TCP-verbinding, ongeacht de gebruikersnaam. Clients achter dezelfde proxy of NAT delen deze limiet. Extra pogingen geven 429.
+1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401.
 2. Stuur de cookie mee met `GET /api/v1/auth/me` voor de interne `id`, `username` en actuele `role`. Zonder geldige sessie volgt 401.
 3. Stuur de cookie en `X-LabPilot-CSRF: 1` mee met `POST /api/v1/auth/logout`. Bij HTTP 204 is de sessie ingetrokken en wist de client de cookie. De verplichte header op alle schrijfverzoeken voorkomt cross-origin formulierverzoeken. Sta op een reverse proxy geen cross-origin verzoeken met deze header toe.
+
+`POST /api/v1/auth/login` en `POST /api/v1/auth/password` delen één limiet. Per serverproces mogen vanaf het IP-adres van de directe TCP-verbinding samen maximaal tien pogingen per schuivende minuut worden gedaan, ongeacht de gebruikersnaam. Clients achter dezelfde proxy of NAT delen deze limiet. Bij overschrijding geven beide routes HTTP 429.
 
 Elke login maakt een afzonderlijke sessie voor acht uur. SQLite bewaart de SHA-256-hash van het willekeurige token, zodat herstarten bestaande sessies behoudt. Verlopen sessies verliezen direct toegang. De server ruimt ze bij opstarten en vervolgens elke minuut op.
 
@@ -117,6 +119,8 @@ Onderstaande routes vereisen een sessiecookie. Stuur bij POST en PATCH ook de CS
 | PATCH `/users/{id}` | Admin | Optioneel username, role en active, geeft de bijgewerkte gebruiker |
 | POST `/users/{id}/password` | Admin | new_password, geeft 204 |
 | POST `/auth/password` | Alle rollen | current_password en new_password, geeft 204 |
+
+Wie het eigen wachtwoord wijzigt, gebruikt dezelfde limiet als bij het inloggen. Een wachtwoordreset door een beheerder via `POST /api/v1/users/{id}/password` valt buiten die limiet.
 
 Een ongeldige sessie, een inactief account of een onjuist huidig wachtwoord geeft 401. Onvoldoende bevoegdheid of een ontbrekende CSRF-header geeft 403. Een onbekend gebruikers-ID geeft 404. Een bezette gebruikersnaam of een poging de laatste actieve Admin te deactiveren of degraderen geeft 409. Ongeldige veldwaarden geven 422.
 
