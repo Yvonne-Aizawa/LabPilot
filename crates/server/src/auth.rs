@@ -51,6 +51,23 @@ pub(crate) struct Auth {
     attempts: Arc<Mutex<HashMap<IpAddr, Vec<Instant>>>>,
 }
 
+impl Auth {
+    pub(crate) fn record_password_attempt(&self, ip: IpAddr) -> Result<(), StatusCode> {
+        let mut attempts = self.attempts.lock().map_err(|_| INTERNAL)?;
+        let now = Instant::now();
+        attempts.retain(|_, window| {
+            window.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+            !window.is_empty()
+        });
+        let attempts = attempts.entry(ip.to_canonical()).or_default();
+        if attempts.len() >= 10 {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        attempts.push(now);
+        Ok(())
+    }
+}
+
 pub fn routes(pool: SqlitePool, secure: bool) -> Router {
     let state = Auth {
         pool,
@@ -172,19 +189,7 @@ pub(crate) async fn login(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(input): Json<Credentials>,
 ) -> Result<Response, StatusCode> {
-    {
-        let mut attempts = state.attempts.lock().map_err(|_| INTERNAL)?;
-        let now = Instant::now();
-        attempts.retain(|_, window| {
-            window.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
-            !window.is_empty()
-        });
-        let attempts = attempts.entry(peer.ip().to_canonical()).or_default();
-        if attempts.len() >= 10 {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
-        }
-        attempts.push(now);
-    }
+    state.record_password_attempt(peer.ip())?;
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id,password_hash FROM users WHERE username=? AND active")
             .bind(input.username)

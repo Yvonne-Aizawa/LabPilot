@@ -1,13 +1,14 @@
 use crate::auth::{Auth, Identity, CREDENTIAL_PAIR_LIMIT, INTERNAL};
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::StatusCode,
     routing::{get, post},
     Extension, Json, Router,
 };
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use utoipa::ToSchema;
 
 #[derive(Clone, Copy, Deserialize, Serialize, sqlx::Type, ToSchema)]
@@ -258,6 +259,7 @@ pub(crate) async fn reset(
         (status=204,description="Gewijzigd"),
         (status=401,description="Ongeldige sessie of gegevens"),
         (status=403,description="Onvoldoende rechten of CSRF-controle mislukt"),
+        (status=429,description="Te veel pogingen"),
         (status=500,description="Interne fout"),
         (status=422,description="Ongeldige velden")
     )
@@ -265,8 +267,10 @@ pub(crate) async fn reset(
 pub(crate) async fn change_password(
     State(state): State<Auth>,
     Extension(user): Extension<Identity>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(input): Json<ChangePassword>,
 ) -> Result<StatusCode, StatusCode> {
+    state.record_password_attempt(peer.ip())?;
     let old: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=? AND active")
         .bind(user.id)
         .fetch_optional(&state.pool)

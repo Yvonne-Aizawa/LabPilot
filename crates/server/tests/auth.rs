@@ -227,6 +227,40 @@ async fn login_cookie(app: &Router, name: &str, password: &str) -> String {
 }
 
 #[tokio::test]
+async fn password_changes_share_the_login_attempt_limit() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let router = routes(pool, false);
+    let login_peer = router
+        .clone()
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let app = router.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 2], 1000))));
+    let cookie = login_cookie(&login_peer, "admin", "secret").await;
+    for _ in 0..10 {
+        let wrong = json!({"current_password":"wrong","new_password":"new"});
+        assert_eq!(
+            request(&app, "password", true, &cookie, wrong)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let correct = json!({"current_password":"secret","new_password":"new"});
+    assert_eq!(
+        request(&app, "password", true, &cookie, correct)
+            .await
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let credentials = json!({"username":"admin","password":"secret"});
+    assert_eq!(
+        request(&app, "login", true, "", credentials).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    login_cookie(&login_peer, "admin", "secret").await;
+}
+
+#[tokio::test]
 async fn role_changes_and_session_revocation() {
     let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
     init_admin(&pool, "admin", "secret".into()).await.unwrap();
