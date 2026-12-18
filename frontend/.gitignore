@@ -1,3 +1,6 @@
 node_modules/
 .svelte-kit/
 build/
+.propr-chromium/
+playwright-report/
+test-results/

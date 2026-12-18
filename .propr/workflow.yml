@@ -1,5 +1,5 @@
 hooks:
-  after_create: bash .propr/setup.sh
+  after_create: bash -c 'bash .propr/setup.sh && bash .propr/setup-browser.sh'
   timeout_ms: 600000
 
 validation:
@@ -7,7 +7,8 @@ validation:
   - bash .propr/cargo.sh build --workspace --locked
   - bash .propr/cargo.sh clippy --workspace --all-targets --locked -- -D warnings
   - bash .propr/cargo.sh test --workspace --locked
-  - bash -c 'cd frontend && npm ci --engine-strict'
+  - bash .propr/setup-browser.sh
   - bash -c 'cd frontend && npm run check'
   - bash -c 'cd frontend && npm test'
+  - bash -c 'cd frontend && npm run test:browser'
   - bash -c 'cd frontend && npm run build'
