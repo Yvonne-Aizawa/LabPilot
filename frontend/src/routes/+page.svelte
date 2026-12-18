@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { checkServer, createClient, HttpError, type Identity } from '../lib/api/index';
 
+  import DashboardLayout from '../lib/DashboardLayout.svelte';
+
   const client = createClient();
   let view = $state<'checking' | 'login' | 'status' | 'error'>('checking');
   let user = $state<Identity>();
@@ -120,67 +122,76 @@
   });
 </script>
 
-<svelte:head><title>LabPilot</title></svelte:head>
-<main>
-  <header>
-    <span class="mark" aria-hidden="true">⌁</span>
-    <h1>LabPilot</h1>
-  </header>
-  {#if view === 'checking'}
-    <section><p role="status">Sessie controleren…</p></section>
-  {:else if view === 'error'}
-    <section>
-      <h2>Sessiecontrole mislukt</h2>
-      <p role="alert">{message}</p>
-      <button onclick={retry}>Opnieuw proberen</button>
-    </section>
-  {:else if view === 'login'}
-    <section aria-labelledby="login">
-      <h2 id="login">Inloggen</h2>
-      <p>Gebruik je lokale LabPilot-account.</p>
-      <form method="post" onsubmit={login}>
-        <label for="username">Gebruikersnaam</label>
-        <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" bind:value={username} required />
-        <label for="password">Wachtwoord</label>
-        <div class="password">
-          <input id="password" name="password" autocomplete="current-password" type={visible ? 'text' : 'password'} bind:value={password} required />
-          <button type="button" class="secondary" aria-controls="password" aria-label={visible ? 'Wachtwoord verbergen' : 'Wachtwoord tonen'} onclick={() => visible = !visible}>{visible ? 'Verbergen' : 'Tonen'}</button>
-        </div>
+<svelte:head><title>{view === 'status' ? 'Dashboard · LabPilot' : 'LabPilot'}</title></svelte:head>
+{#if view !== 'status'}
+  <main>
+    <header>
+      <span class="mark" aria-hidden="true">⌁</span>
+      <h1>LabPilot</h1>
+    </header>
+    {#if view === 'checking'}
+      <section><p role="status">Sessie controleren…</p></section>
+    {:else if view === 'error'}
+      <section>
+        <h2>Sessiecontrole mislukt</h2>
+        <p role="alert">{message}</p>
+        <button onclick={retry}>Opnieuw proberen</button>
+      </section>
+    {:else if view === 'login'}
+      <section aria-labelledby="login">
+        <h2 id="login">Inloggen</h2>
+        <p>Gebruik je lokale LabPilot-account.</p>
+        <form method="post" onsubmit={login}>
+          <label for="username">Gebruikersnaam</label>
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" bind:value={username} required />
+          <label for="password">Wachtwoord</label>
+          <div class="password">
+            <input id="password" name="password" autocomplete="current-password" type={visible ? 'text' : 'password'} bind:value={password} required />
+            <button type="button" class="secondary" aria-controls="password" aria-label={visible ? 'Wachtwoord verbergen' : 'Wachtwoord tonen'} onclick={() => visible = !visible}>{visible ? 'Verbergen' : 'Tonen'}</button>
+          </div>
+          {#if message}<p role="alert">{message}</p>{/if}
+          <button type="submit" disabled={loggingIn}>{loggingIn ? 'Bezig met inloggen…' : 'Inloggen'}</button>
+        </form>
+      </section>
+    {/if}
+  </main>
+{:else if user}
+  <DashboardLayout {user} title="Dashboard" {logout} {loggingOut}>
+    <div class="cards">
+      <section aria-labelledby="status">
         {#if message}<p role="alert">{message}</p>{/if}
-        <button type="submit" disabled={loggingIn}>{loggingIn ? 'Bezig met inloggen…' : 'Inloggen'}</button>
-      </form>
-    </section>
-  {:else if user}
-  <section aria-labelledby="status">
-    <div class="account">
-      <div><strong>{user.username}</strong><br/>Rol · {user.role}</div>
-      <button class="secondary" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Bezig met uitloggen…' : 'Uitloggen'}</button>
-    </div>
-    {#if message}<p role="alert">{message}</p>{/if}
-    <h2 id="status">Serverstatus</h2>
-    <div aria-live="polite">
-      <dl>
-        <div>
-          <dt>Verbinding</dt>
-          <dd class:online={result?.connected}>
-            <span class="dot" aria-hidden="true"></span>
-            {result ? (result.connected ? 'Bereikbaar' : 'Controle mislukt') : 'Controleren…'}
-          </dd>
+        <h2 id="status">Serverstatus</h2>
+        <div aria-live="polite">
+          <dl>
+            <div>
+              <dt>Verbinding</dt>
+              <dd class:online={result?.connected}>
+                <span class="dot" aria-hidden="true"></span>
+                {result ? (result.connected ? 'Bereikbaar' : 'Controle mislukt') : 'Controleren…'}
+              </dd>
+            </div>
+            <div><dt>Serverversie</dt><dd class="version">{result ? result.version || 'Onbekend' : 'Ophalen…'}</dd></div>
+          </dl>
+          {#if result?.healthError}<p>Verbindingscontrole mislukt. {result.healthError}</p>{/if}
+          {#if result?.versionError && (!result.healthError || result.versionError !== result.healthError)}
+            <p>Serverversie ophalen mislukt. {result.versionError}</p>
+          {/if}
         </div>
-        <div><dt>Serverversie</dt><dd class="version">{result ? result.version || 'Onbekend' : 'Ophalen…'}</dd></div>
-      </dl>
-      {#if result?.healthError}<p>Verbindingscontrole mislukt. {result.healthError}</p>{/if}
-      {#if result?.versionError && (!result.healthError || result.versionError !== result.healthError)}
-        <p>Serverversie ophalen mislukt. {result.versionError}</p>
-      {/if}
+        <button onclick={() => verify()} disabled={!result || loggingOut}>
+          <span aria-hidden="true">↻</span>
+          {result?.connected && result.version ? 'Status vernieuwen' : 'Opnieuw proberen'}
+        </button>
+      </section>
+      <section aria-labelledby="inventory">
+        <h2 id="inventory">Inventaris</h2>
+        <div class="empty">
+          <strong>Nog geen inventaris beschikbaar</strong>
+          <p>Hier vind je straks je locaties en apparaten.</p>
+        </div>
+      </section>
     </div>
-    <button onclick={() => verify()} disabled={!result || loggingOut}>
-      <span aria-hidden="true">↻</span>
-      {result?.connected && result.version ? 'Status vernieuwen' : 'Opnieuw proberen'}
-    </button>
-  </section>
-  {/if}
-</main>
+  </DashboardLayout>
+{/if}
 
 <style>
   :global(*) { box-sizing: border-box; }
@@ -206,11 +217,16 @@
   label { font-weight: 600; }
   label:not(:first-child) { margin-top: .65rem; }
   input { width: 100%; min-width: 0; border: 1px solid #83988d; border-radius: .5rem; padding: .8rem; font: inherit; color: inherit; }
-  .password, .account { display: flex; gap: .5rem; align-items: center; }
-  .account { justify-content: space-between; flex-wrap: wrap; margin-bottom: 1.5rem; overflow-wrap: anywhere; }
+  .password { display: flex; gap: .5rem; align-items: center; }
   .secondary { background: #e8efe9; color: #184a40; }
   .secondary:hover:enabled { background: #d9e7dc; }
   form button[type="submit"] { margin-top: 1rem; }
   :focus-visible { outline: 3px solid #28644e; outline-offset: 3px; }
   [role="alert"] { color: #8a3320; }
+  .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  .cards section { margin: 0; padding: clamp(1.25rem, 3vw, 2rem); overflow-wrap: anywhere; }
+  .cards h2 { font-size: 1.6rem; }
+  .empty { margin-top: 1.7rem; border: 1px dashed #acbbb0; border-radius: .65rem; background: #f7f9f5; padding: 2rem 1rem; text-align: center; }
+  .empty p { margin: .5rem 0 0; color: #51665b; }
+  @media (max-width: 48rem) { .cards { grid-template-columns: minmax(0, 1fr); } }
 </style>
