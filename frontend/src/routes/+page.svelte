@@ -82,7 +82,7 @@
 
   async function logout() {
     if (loggingOut) return;
-    ++revision;
+    const current = ++revision;
     verifying = false;
     loggingOut = true;
     message = '';
@@ -90,7 +90,9 @@
       await client.logout();
       clearSession();
     } catch (error) {
+      if (current !== revision) return;
       message = 'Uitloggen is mislukt. ' + detail(error);
+      if (!result) void verify();
     } finally {
       loggingOut = false;
     }
