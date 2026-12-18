@@ -1,4 +1,6 @@
+use crate::users::{self, Action, Role};
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use axum::Extension;
 use axum::{
     extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, StatusCode},
@@ -21,7 +23,7 @@ use std::{
 use utoipa::ToSchema;
 
 const SESSION_SECONDS: u32 = 8 * 3600;
-const INTERNAL: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
+pub(crate) const INTERNAL: StatusCode = StatusCode::INTERNAL_SERVER_ERROR;
 
 pub async fn init_admin(pool: &SqlitePool, username: &str, password: String) -> io::Result<()> {
     if username.trim().is_empty() || password.is_empty() || username.len() + password.len() > 2048 {
@@ -31,7 +33,7 @@ pub async fn init_admin(pool: &SqlitePool, username: &str, password: String) -> 
         .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
         .map_err(|_| io::Error::other("Wachtwoord hashen mislukt"))?
         .to_string();
-    let result = sqlx::query("INSERT INTO users(username,password_hash,is_admin) SELECT ?,?,1 WHERE NOT EXISTS (SELECT 1 FROM users)")
+    let result = sqlx::query("INSERT INTO users(username,password_hash,role) SELECT ?,?,'admin' WHERE NOT EXISTS (SELECT 1 FROM users)")
         .bind(username).bind(hash).execute(pool).await.map_err(io::Error::other)?;
     if result.rows_affected() == 0 {
         return Err(io::Error::other("Er bestaat al een account"));
@@ -41,17 +43,36 @@ pub async fn init_admin(pool: &SqlitePool, username: &str, password: String) -> 
 
 #[derive(Clone)]
 pub(crate) struct Auth {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
     secure: bool,
     attempts: Arc<Mutex<HashMap<IpAddr, Vec<Instant>>>>,
 }
 
 pub fn routes(pool: SqlitePool, secure: bool) -> Router {
+    let state = Auth {
+        pool,
+        secure,
+        attempts: Default::default(),
+    };
+    let protected =
+        |router: Router<Auth>, action: Action| {
+            router.route_layer(middleware::from_fn(csrf)).route_layer(
+                middleware::from_fn_with_state((state.clone(), action), authorize),
+            )
+        };
     Router::new()
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/logout", post(logout))
         .route_layer(middleware::from_fn(csrf))
-        .route("/api/v1/auth/me", get(me))
+        .merge(protected(
+            Router::new().route("/api/v1/auth/me", get(me)),
+            Action::View,
+        ))
+        .merge(protected(
+            Router::new().route("/api/v1/auth/password", post(users::change_password)),
+            Action::ChangePassword,
+        ))
+        .merge(protected(users::routes(), Action::ManageUsers))
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::map_response(
             |mut response: Response| async move {
@@ -62,15 +83,14 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
                 response
             },
         ))
-        .with_state(Auth {
-            pool,
-            secure,
-            attempts: Default::default(),
-        })
+        .with_state(state)
 }
 
 async fn csrf(req: Request, next: Next) -> Result<Response, StatusCode> {
-    if req
+    if !matches!(
+        *req.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD
+    ) && req
         .headers()
         .get("x-labpilot-csrf")
         .is_none_or(|v| v != "1")
@@ -92,10 +112,11 @@ pub(crate) struct Credentials {
     username: String,
     password: String,
 }
-#[derive(Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub(crate) struct Identity {
-    id: i64,
+    pub(crate) id: i64,
     username: String,
+    role: Role,
 }
 
 fn cookie_response(token: &str, age: u32, secure: bool) -> Response {
@@ -156,12 +177,12 @@ pub(crate) async fn login(
         attempts.push(now);
     }
     let row: Option<(i64, String)> =
-        sqlx::query_as("SELECT id,password_hash FROM users WHERE username=?")
+        sqlx::query_as("SELECT id,password_hash FROM users WHERE username=? AND active")
             .bind(input.username)
             .fetch_optional(&state.pool)
             .await
             .map_err(|_| INTERNAL)?;
-    let id = tokio::task::spawn_blocking(move || {
+    let (id, verified_hash) = tokio::task::spawn_blocking(move || {
         // Gebruik ook bij een onbekende naam dezelfde Argon2id-parameters.
         const DUMMY: &str = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let encoded = row.as_ref().map_or(DUMMY, |(_, hash)| hash.as_str());
@@ -169,20 +190,23 @@ pub(crate) async fn login(
         Argon2::default()
             .verify_password(input.password.as_bytes(), &hash)
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
-        row.map(|(id, _)| id).ok_or(StatusCode::UNAUTHORIZED)
+        row.ok_or(StatusCode::UNAUTHORIZED)
     })
     .await
     .map_err(|_| INTERNAL)??;
     let mut bytes = [0u8; 32];
     OsRng.try_fill_bytes(&mut bytes).map_err(|_| INTERNAL)?;
     let token = hex::encode(bytes);
-    sqlx::query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES (?,?,unixepoch()+?)")
+    let inserted = sqlx::query("INSERT INTO sessions(token_hash,user_id,expires_at) SELECT ?,id,unixepoch()+? FROM users WHERE id=? AND active AND password_hash=?")
         .bind(Sha256::digest(token.as_bytes()).to_vec())
-        .bind(id)
         .bind(SESSION_SECONDS)
+        .bind(id).bind(verified_hash)
         .execute(&state.pool)
         .await
         .map_err(|_| INTERNAL)?;
+    if inserted.rows_affected() == 0 {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
     Ok(cookie_response(&token, SESSION_SECONDS, state.secure))
 }
 
@@ -194,21 +218,23 @@ pub(crate) async fn login(
         (status=500,description="Interne fout")
     )
 )]
-pub(crate) async fn me(
-    State(state): State<Auth>,
-    headers: HeaderMap,
-) -> Result<Json<Identity>, StatusCode> {
-    let hash = token_hash(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let (id, username) = sqlx::query_as(
-        "SELECT users.id, username FROM sessions JOIN users ON user_id = users.id
-         WHERE token_hash = ? AND expires_at > unixepoch()",
-    )
-    .bind(hash)
-    .fetch_optional(&state.pool)
-    .await
-    .map_err(|_| INTERNAL)?
-    .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(Json(Identity { id, username }))
+pub(crate) async fn me(Extension(identity): Extension<Identity>) -> Json<Identity> {
+    Json(identity)
+}
+
+async fn authorize(
+    State((state, action)): State<(Auth, Action)>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let hash = token_hash(req.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
+    let identity: Identity = sqlx::query_as("SELECT users.id, username, role FROM sessions JOIN users ON user_id = users.id WHERE token_hash=? AND expires_at > unixepoch() AND active")
+        .bind(hash).fetch_optional(&state.pool).await.map_err(|_| INTERNAL)?.ok_or(StatusCode::UNAUTHORIZED)?;
+    if !identity.role.allows(action) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    req.extensions_mut().insert(identity);
+    Ok(next.run(req).await)
 }
 
 #[utoipa::path(post,path="/api/v1/auth/logout",

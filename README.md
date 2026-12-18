@@ -90,12 +90,36 @@ bash .propr/cargo.sh run --locked -p labpilot-server -- init-admin beheerder
 Typ het wachtwoord bij de verborgen terminalprompt. De opdracht gebruikt Argon2id met een willekeurige salt en weigert initialisatie zodra er een gebruiker bestaat.
 
 1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401. Per serverproces zijn er maximaal tien inlogpogingen per schuivende minuut per IP-adres van de directe TCP-verbinding, ongeacht de gebruikersnaam. Clients achter dezelfde proxy of NAT delen deze limiet. Extra pogingen geven 429.
-2. Stuur de cookie mee met `GET /api/v1/auth/me` voor de interne `id` en `username`. Zonder geldige sessie volgt 401.
-3. Stuur de cookie en `X-LabPilot-CSRF: 1` mee met `POST /api/v1/auth/logout`. Bij HTTP 204 is de sessie ingetrokken en wist de client de cookie. De verplichte header op beide POST-routes voorkomt cross-origin formulierverzoeken. Sta op een reverse proxy geen cross-origin verzoeken met deze header toe.
+2. Stuur de cookie mee met `GET /api/v1/auth/me` voor de interne `id`, `username` en actuele `role`. Zonder geldige sessie volgt 401.
+3. Stuur de cookie en `X-LabPilot-CSRF: 1` mee met `POST /api/v1/auth/logout`. Bij HTTP 204 is de sessie ingetrokken en wist de client de cookie. De verplichte header op alle schrijfverzoeken voorkomt cross-origin formulierverzoeken. Sta op een reverse proxy geen cross-origin verzoeken met deze header toe.
 
 Elke login maakt een afzonderlijke sessie voor acht uur. SQLite bewaart de SHA-256-hash van het willekeurige token, zodat herstarten bestaande sessies behoudt. Verlopen sessies verliezen direct toegang. De server ruimt ze bij opstarten en vervolgens elke minuut op.
 
 De hostgebonden cookie gebruikt `HttpOnly`, `SameSite=Strict` en `Path=/`. Voor lokale HTTP-ontwikkeling op loopback staat `LABPILOT_SECURE_COOKIE` standaard op `false`. Gebruik voor externe toegang een HTTPS-reverse-proxy, houd de HTTP-backend privé en start de server met `LABPILOT_SECURE_COOKIE=true` om de cookie uitsluitend via HTTPS te versturen.
+
+## Gebruikersbeheer en bevoegdheden
+
+| Actie | Admin | Operator | Viewer |
+| --- | --- | --- | --- |
+| Dashboard, servers, statistieken en logs bekijken | Ja | Ja | Ja |
+| Diensten herstarten | Ja | Ja | Nee |
+| Servers toevoegen of verwijderen | Ja | Nee | Nee |
+| Gebruikers en systeeminstellingen beheren | Ja | Nee | Nee |
+| Eigen wachtwoord wijzigen | Ja | Ja | Ja |
+
+Onderstaande routes vereisen een sessiecookie. Stuur bij POST en PATCH ook de CSRF-header en JSON mee.
+
+| Methode en pad onder `/api/v1` | Toegang | Invoer en resultaat |
+| --- | --- | --- |
+| GET `/users` of `/users/{id}` | Admin | Lijst of één gebruiker met id, username, role en active |
+| POST `/users` | Admin | username, password en role (admin, operator of viewer), geeft 201 met de actieve gebruiker |
+| PATCH `/users/{id}` | Admin | Optioneel username, role en active, geeft de bijgewerkte gebruiker |
+| POST `/users/{id}/password` | Admin | new_password, geeft 204 |
+| POST `/auth/password` | Alle rollen | current_password en new_password, geeft 204 |
+
+Een ongeldige sessie, een inactief account of een onjuist huidig wachtwoord geeft 401. Onvoldoende bevoegdheid of een ontbrekende CSRF-header geeft 403. Een onbekend gebruikers-ID geeft 404. Een bezette gebruikersnaam of een poging de laatste actieve Admin te deactiveren of degraderen geeft 409. Ongeldige veldwaarden geven 422.
+
+Rolwijzigingen gelden vanaf het volgende verzoek. Deactivering en beide wachtwoordroutes trekken alle sessies van de gebruiker in. Ook na heractivering moet de gebruiker opnieuw inloggen.
 
 ## Testen in ProPR
 

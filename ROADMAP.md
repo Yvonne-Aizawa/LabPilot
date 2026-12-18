@@ -29,7 +29,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 - [x] Bouw een REST API met Axum en publiceer de OpenAPI-specificatie.
 - [ ] Verbind de SvelteKit-frontend in TypeScript met de API.
 - [x] Richt SQLite en versiegebonden databasemigraties in.
-- [ ] Implementeer authenticatie, gebruikersbeheer en autorisatie voor beheeracties.
+- [x] Implementeer authenticatie, gebruikersbeheer en autorisatie voor beheeracties.
 - [ ] Versleutel toegangsgegevens en houd sleutels en tokens buiten de logs.
 - [ ] Definieer een provider-interface en een gesimuleerde provider.
 - [ ] Maak een wachtrij voor achtergrondtaken met status, foutmelding en auditlog.
