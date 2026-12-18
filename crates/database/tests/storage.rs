@@ -90,3 +90,27 @@ async fn read_write_mode_requires_an_existing_file() {
         assert!(!path.try_exists().unwrap());
     }
 }
+
+#[tokio::test]
+async fn role_upgrade_preserves_accounts_and_sessions() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    db.execute(include_str!("../../../migrations/0002_local_auth.sql"))
+        .await
+        .unwrap();
+    db.execute("INSERT INTO users VALUES (7,'a','hash-a',1),(9,'v','hash-v',0); INSERT INTO sessions VALUES (x'01',7,100),(x'02',9,101)").await.unwrap();
+    db.execute(include_str!("../../../migrations/0003_user_roles.sql"))
+        .await
+        .unwrap();
+    let rows: Vec<(i64,String,String,bool,String,i64)>=sqlx::query_as("SELECT id,password_hash,role,active,hex(token_hash),expires_at FROM users JOIN sessions ON users.id=user_id ORDER BY id").fetch_all(&mut db).await.unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            (7, "hash-a".into(), "admin".into(), true, "01".into(), 100),
+            (9, "hash-v".into(), "viewer".into(), true, "02".into(), 101)
+        ]
+    );
+    assert!(db
+        .execute("UPDATE users SET role='root' WHERE id=9")
+        .await
+        .is_err());
+}

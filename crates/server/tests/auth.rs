@@ -17,12 +17,21 @@ async fn request(
     cookie: &str,
     body: serde_json::Value,
 ) -> Response {
-    let path = format!("/api/v1/auth/{action}");
-    let mut req = if action == "me" {
-        Request::get(path)
-    } else {
-        Request::post(path)
-    };
+    let method = if action == "me" { "GET" } else { "POST" };
+    api(app, method, &format!("auth/{action}"), csrf, cookie, body).await
+}
+
+async fn api(
+    app: &Router,
+    method: &str,
+    path: &str,
+    csrf: bool,
+    cookie: &str,
+    body: serde_json::Value,
+) -> Response {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(format!("/api/v1/{path}"));
     if csrf {
         req = req.header("X-LabPilot-CSRF", "1");
     }
@@ -126,7 +135,7 @@ async fn session_lifecycle_across_server_restart() {
     assert_eq!(identity.status(), 200);
     let bytes = to_bytes(identity.into_body(), 1024).await.unwrap();
     let identity: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(identity, json!({"id":1,"username":"admin"}));
+    assert_eq!(identity, json!({"id":1,"username":"admin","role":"admin"}));
     let login = request(&app, "login", true, "", credentials).await;
     let header = login.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(header.contains("; Secure"));
@@ -178,4 +187,309 @@ async fn session_lifecycle_across_server_restart() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+}
+
+#[test]
+fn permissions_for_all_roles() {
+    use labpilot_server::users::{Action::*, Role::*};
+    for (action, expected) in [
+        (View, [true, true, true]),
+        (ChangePassword, [true, true, true]),
+        (RestartService, [true, true, false]),
+        (ManageServers, [true, false, false]),
+        (ManageSettings, [true, false, false]),
+        (ManageUsers, [true, false, false]),
+    ] {
+        assert_eq!(
+            [Admin, Operator, Viewer].map(|role| role.allows(action)),
+            expected
+        );
+    }
+}
+
+async fn login_cookie(app: &Router, name: &str, password: &str) -> String {
+    let response = request(
+        app,
+        "login",
+        true,
+        "",
+        json!({"username":name,"password":password}),
+    )
+    .await;
+    assert_eq!(response.status(), 204);
+    response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn password_changes_share_the_login_attempt_limit() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let router = routes(pool, false);
+    let login_peer = router
+        .clone()
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let app = router.layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 2], 1000))));
+    let cookie = login_cookie(&login_peer, "admin", "secret").await;
+    for _ in 0..10 {
+        let wrong = json!({"current_password":"wrong","new_password":"new"});
+        assert_eq!(
+            request(&app, "password", true, &cookie, wrong)
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let correct = json!({"current_password":"secret","new_password":"new"});
+    assert_eq!(
+        request(&app, "password", true, &cookie, correct)
+            .await
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let credentials = json!({"username":"admin","password":"secret"});
+    assert_eq!(
+        request(&app, "login", true, "", credentials).await.status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    login_cookie(&login_peer, "admin", "secret").await;
+}
+
+#[tokio::test]
+async fn role_changes_and_session_revocation() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    let create = json!({"username":"user","password":"old","role":"viewer"});
+    assert_eq!(
+        api(&app, "POST", "users", false, "", create.clone())
+            .await
+            .status(),
+        401
+    );
+    assert_eq!(
+        api(&app, "POST", "users", false, &admin, create.clone())
+            .await
+            .status(),
+        403
+    );
+    let response = api(&app, "POST", "users", true, &admin, create).await;
+    assert_eq!(response.status(), 201);
+    let public: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+    assert_eq!(
+        public,
+        json!({"id":2,"username":"user","role":"viewer","active":true})
+    );
+    let user = login_cookie(&app, "user", "old").await;
+    for (role, status) in [("viewer", 403), ("admin", 200), ("operator", 403)] {
+        assert_eq!(
+            api(&app, "PATCH", "users/2", true, &admin, json!({"role":role}))
+                .await
+                .status(),
+            200
+        );
+        assert_eq!(
+            api(&app, "GET", "users", false, &user, json!(null))
+                .await
+                .status(),
+            status
+        );
+    }
+    for (body, status) in [
+        (
+            json!({"current_password":"old","new_password":"new","role":"admin"}),
+            422,
+        ),
+        (
+            json!({"current_password":"incorrect","new_password":"new"}),
+            401,
+        ),
+        (json!({"current_password":"old","new_password":"new"}), 204),
+    ] {
+        assert_eq!(
+            request(&app, "password", true, &user, body).await.status(),
+            status
+        );
+    }
+    assert_eq!(
+        request(&app, "me", false, &user, json!(null))
+            .await
+            .status(),
+        401
+    );
+    let first = login_cookie(&app, "user", "new").await;
+    let second = login_cookie(&app, "user", "new").await;
+    assert_eq!(
+        api(
+            &app,
+            "POST",
+            "users/2/password",
+            true,
+            &admin,
+            json!({"new_password":"reset"})
+        )
+        .await
+        .status(),
+        204
+    );
+    for cookie in [first, second] {
+        assert_eq!(
+            request(&app, "me", false, &cookie, json!(null))
+                .await
+                .status(),
+            401
+        );
+    }
+    let cookie = login_cookie(&app, "user", "reset").await;
+    for active in [false, true] {
+        assert_eq!(
+            api(
+                &app,
+                "PATCH",
+                "users/2",
+                true,
+                &admin,
+                json!({"active":active})
+            )
+            .await
+            .status(),
+            200
+        );
+        assert_eq!(
+            request(&app, "me", false, &cookie, json!(null))
+                .await
+                .status(),
+            401
+        );
+        assert_eq!(
+            request(
+                &app,
+                "login",
+                true,
+                "",
+                json!({"username":"user","password":"reset"})
+            )
+            .await
+            .status(),
+            if active { 204 } else { 401 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn concurrent_admin_updates_leave_one_active_admin() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = labpilot_database::open(&format!(
+        "sqlite://{}",
+        dir.path().join("roles.db").display()
+    ))
+    .await
+    .unwrap();
+    init_admin(&pool, "first", "secret".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let first = login_cookie(&app, "first", "secret").await;
+    assert_eq!(
+        api(
+            &app,
+            "POST",
+            "users",
+            true,
+            &first,
+            json!({"username":"second","password":"secret","role":"admin"})
+        )
+        .await
+        .status(),
+        201
+    );
+    let second = login_cookie(&app, "second", "secret").await;
+    let (a, b) = tokio::join!(
+        api(
+            &app,
+            "PATCH",
+            "users/1",
+            true,
+            &first,
+            json!({"role":"operator"})
+        ),
+        api(
+            &app,
+            "PATCH",
+            "users/2",
+            true,
+            &second,
+            json!({"active":false})
+        )
+    );
+    let mut statuses = [a.status().as_u16(), b.status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+}
+
+#[tokio::test]
+async fn login_accepts_escaped_credentials_after_separate_updates() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "old".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "old").await;
+    let username = format!("a{}", "\x01".repeat(2047));
+    let rename = json!({"username": username});
+    assert_eq!(
+        api(&app, "PATCH", "users/1", true, &admin, rename)
+            .await
+            .status(),
+        200
+    );
+    let password = "\x01".repeat(2048);
+    let change = json!({"current_password": "old", "new_password": password});
+    assert_eq!(
+        request(&app, "password", true, &admin, change)
+            .await
+            .status(),
+        204
+    );
+    let admin = login_cookie(&app, &username, &password).await;
+    let reset_password = "\x02".repeat(2048);
+    let reset = json!({"new_password": reset_password});
+    assert_eq!(
+        api(&app, "POST", "users/1/password", true, &admin, reset)
+            .await
+            .status(),
+        204
+    );
+    login_cookie(&app, &username, &reset_password).await;
+}
+
+#[tokio::test]
+async fn create_and_change_password_accept_two_maximally_escaped_fields() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "old".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "old").await;
+    let username = "\x01".repeat(2048);
+    let password = "\x02".repeat(2048);
+    let create = json!({"username": username, "password": password, "role": "viewer"});
+    assert_eq!(
+        api(&app, "POST", "users", true, &admin, create)
+            .await
+            .status(),
+        201
+    );
+
+    let viewer = login_cookie(&app, &username, &password).await;
+    let new_password = "\x03".repeat(2048);
+    let change = json!({"current_password": password, "new_password": new_password});
+    assert_eq!(
+        request(&app, "password", true, &viewer, change)
+            .await
+            .status(),
+        204
+    );
+    login_cookie(&app, &username, &new_password).await;
 }

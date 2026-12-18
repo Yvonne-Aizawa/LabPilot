@@ -5,12 +5,13 @@ import test from 'node:test';
 test('identity request displays empty errors and replaces them on retry', async () => {
   const html = await readFile(new URL('../src/docs.html', import.meta.url), 'utf8');
   const [, script] = html.match(/<script type="module">([\s\S]*?)<\/script>/);
-  const routes = { append(card) { this.card = card; } };
+  const cards = [];
+  const routes = { append(card) { cards.push(card); } };
   const document = {
     querySelector: selector => selector === '#routes' ? routes : { href: '/api/v1/openapi.json' },
     createElement: () => ({
       setAttribute() {},
-      append(...children) { this.children = children; },
+      append(...children) { (this.children ??= []).push(...children); },
     }),
   };
   const path = '/api/v1/auth/me';
@@ -20,7 +21,10 @@ test('identity request displays empty errors and replaces them on retry', async 
   ];
   const fetch = async url => {
     if (url === '/api/v1/openapi.json') {
-      return Response.json({ paths: { [path]: { get: { summary: 'Identiteit' } } } });
+      return Response.json({ paths: {
+        '/api/v1/users/{id}': { get: { summary: 'Gebruiker' } },
+        [path]: { get: { summary: 'Identiteit' } },
+      } });
     }
     assert.equal(url, path);
     return responses.shift();
@@ -28,7 +32,10 @@ test('identity request displays empty errors and replaces them on retry', async 
 
   const run = new Function('document', 'fetch', 'return (async () => {' + script + '})();');
   await run(document, fetch);
-  const [, , button, result] = routes.card.children;
+  assert.deepEqual(cards[0].children.map(child => child.textContent), [
+    'GET /api/v1/users/{id}', 'Gebruiker',
+  ]);
+  const [, , button, result] = cards[1].children;
   await button.onclick();
   assert.equal(result.textContent, 'HTTP 401');
   assert.equal(button.disabled, false);

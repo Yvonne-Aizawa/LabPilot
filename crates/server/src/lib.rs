@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod users;
 use axum::{
     extract::{MatchedPath, Request},
     middleware::{self, Next},
@@ -35,7 +36,22 @@ async fn version() -> Json<Version> {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(health, version, auth::login, auth::me, auth::logout),
+    info(
+        description = "Alle actieve rollen mogen dashboard, servers, statistieken en logs bekijken en hun eigen wachtwoord wijzigen. Admin en Operator mogen diensten herstarten. Alleen Admin mag servers toevoegen en verwijderen en gebruikers en systeeminstellingen beheren."
+    ),
+    paths(
+        health,
+        version,
+        auth::login,
+        auth::me,
+        auth::logout,
+        users::list,
+        users::details,
+        users::create,
+        users::update,
+        users::reset,
+        users::change_password
+    ),
     components(schemas(Health, Version, auth::Credentials, auth::Identity))
 )]
 struct Api;
