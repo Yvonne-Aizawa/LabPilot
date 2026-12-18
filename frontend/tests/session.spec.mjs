@@ -234,3 +234,30 @@ test('op mobiel kan de gebruiker een mislukte statuscontrole herhalen en uitlogg
   await expect(page.getByRole('heading', { name: 'Inloggen' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCount(0);
 });
+
+for (const focus of ['Menu', 'Dashboard']) {
+  test(`mobiele navigatie sluit bij verbreden met focus op ${focus}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.route('**/api/v1/auth/me', route =>
+      route.fulfill({ json: { username: 'demo', role: 'viewer' } }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.goto('/');
+
+    const menu = page.getByRole('button', { name: 'Menu' });
+    const dashboard = page.getByRole('link', { name: 'Dashboard' });
+    await menu.press('Enter');
+    if (focus === 'Dashboard') await page.keyboard.press('Tab');
+    await expect(focus === 'Dashboard' ? dashboard : menu).toBeFocused();
+
+    await page.setViewportSize({ width: 641, height: 800 });
+    await expect(page.locator('button[aria-controls="navigation"]')).toHaveAttribute('aria-expanded', 'false');
+    await expect(dashboard).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dashboard).toBeFocused();
+
+    await page.setViewportSize({ width: 320, height: 800 });
+    await expect(menu).toBeVisible();
+    await expect(dashboard).toBeHidden();
+  });
+}

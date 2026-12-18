@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import type { Identity } from './api';
 
   let { user, title, logout, loggingOut, children }: {
@@ -9,6 +9,20 @@
   let menu = $state<'navigation' | 'account' | null>(null);
   let navigationButton: HTMLButtonElement;
   let accountButton: HTMLButtonElement;
+
+  let dashboardLink: HTMLAnchorElement;
+  const mobileQuery = '(max-width: 40rem)';
+
+  onMount(() => {
+    const mobile = window.matchMedia(mobileQuery);
+    function layoutChanged() {
+      if (mobile.matches) return;
+      if (menu === 'navigation') menu = null;
+      if (document.activeElement === navigationButton) dashboardLink.focus();
+    }
+    mobile.addEventListener('change', layoutChanged);
+    return () => mobile.removeEventListener('change', layoutChanged);
+  });
 
   function close() {
     if (menu === 'account') accountButton.focus();
@@ -23,9 +37,12 @@
   <div class="bar">
     <strong class="brand"><span aria-hidden="true">⌁</span> LabPilot</strong>
     <button class="mobile" bind:this={navigationButton} aria-controls="navigation"
+      onblur={(event) => {
+        if (!event.relatedTarget && !window.matchMedia(mobileQuery).matches) dashboardLink.focus();
+      }}
       aria-expanded={menu === 'navigation'} onclick={() => menu = menu === 'navigation' ? null : 'navigation'}>Menu</button>
     <nav id="navigation" aria-label="Hoofdnavigatie" class:expanded={menu === 'navigation'}>
-      <a href="/" aria-current="page" onclick={() => { if (menu === 'navigation') close(); }}>Dashboard</a>
+      <a bind:this={dashboardLink} href="/" aria-current="page" onclick={() => { if (menu === 'navigation') close(); }}>Dashboard</a>
     </nav>
     <div class="account">
       <button bind:this={accountButton} aria-expanded={menu === 'account'} aria-controls="account-panel"
