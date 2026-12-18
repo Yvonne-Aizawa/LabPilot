@@ -11,11 +11,16 @@ pub async fn open(url: &str) -> Result<SqlitePool, sqlx::Error> {
 }
 
 async fn open_with_migrations(url: &str, migrations: &Migrator) -> Result<SqlitePool, sqlx::Error> {
-    let options = url
+    let mut options = url
         .parse::<SqliteConnectOptions>()?
-        .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);
+    let has_mode = url.split_once('?').is_some_and(|(_, query)| {
+        form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "mode")
+    });
+    if !has_mode {
+        options = options.create_if_missing(true);
+    }
     let pool = SqlitePool::connect_with(options).await?;
     migrations.run(&pool).await?;
     Ok(pool)

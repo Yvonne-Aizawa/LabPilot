@@ -79,3 +79,14 @@ async fn upgrade_from_unversioned_database_preserves_rows() {
     assert!(success);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn read_write_mode_requires_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("missing.db");
+    for query in ["mode=rw", "cache=private&%6dode=rw"] {
+        let url = format!("sqlite://{}?{query}", path.display());
+        assert!(open(&url).await.is_err());
+        assert!(!path.try_exists().unwrap());
+    }
+}

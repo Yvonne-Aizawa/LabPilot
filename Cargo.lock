@@ -693,6 +693,7 @@ version = "0.1.0"
 name = "labpilot-database"
 version = "0.1.0"
 dependencies = [
+ "form_urlencoded",
  "sqlx",
  "tempfile",
  "tokio",
