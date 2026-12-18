@@ -1,13 +1,123 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { checkServer } from '../lib/api/index';
+  import { checkServer, createClient, HttpError, type Identity } from '../lib/api/index';
 
+  const client = createClient();
+  let view = $state<'checking' | 'login' | 'status' | 'error'>('checking');
+  let user = $state<Identity>();
   let result = $state<Awaited<ReturnType<typeof checkServer>>>();
-  async function refresh() {
-    result = undefined;
-    result = await checkServer();
+  let username = $state('');
+  let password = $state('');
+  let visible = $state(false);
+  let loggingIn = $state(false);
+  let loggingOut = $state(false);
+  let message = $state('');
+  let revision = 0;
+  let verifying = false;
+
+  function clearSession() {
+    user = result = undefined;
+    username = password = '';
+    visible = false;
+    view = 'login';
   }
-  onMount(() => { void refresh(); });
+
+  function detail(error: unknown) {
+    return error instanceof Error ? error.message : 'Probeer het opnieuw.';
+  }
+
+  async function verify(reason: 'refresh' | 'background' | 'login' = 'refresh') {
+    if (reason === 'background' && verifying) return;
+    if (reason === 'refresh') result = undefined;
+    verifying = true;
+    const current = ++revision;
+    const hadSession = !!user;
+    try {
+      const identity = await client.me();
+      if (current !== revision) return;
+      user = identity;
+      view = 'status';
+      if (reason !== 'background' || !result) {
+        result = undefined;
+        const status = await checkServer(client);
+        if (current === revision) result = status;
+      }
+    } catch (error) {
+      if (current !== revision) return;
+      clearSession();
+      if (error instanceof HttpError && error.status === 401) {
+        if (reason === 'login') {
+          message = 'De sessie kon niet worden gestart. Controleer of cookies zijn ingeschakeld en probeer opnieuw.';
+        } else message = hadSession ? 'Je sessie is verlopen. Log opnieuw in.' : '';
+      } else {
+        view = 'error';
+        message = detail(error);
+      }
+    } finally {
+      if (current === revision) verifying = false;
+    }
+  }
+
+  async function login(event: SubmitEvent) {
+    event.preventDefault();
+    if (loggingIn) return;
+    loggingIn = true;
+    message = '';
+    try {
+      await client.login(username, password);
+      password = username = '';
+      visible = false;
+      view = 'checking';
+      void verify('login');
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 401) {
+        message = 'De gebruikersnaam of het wachtwoord is onjuist.';
+      } else if (error instanceof HttpError && error.status === 429) {
+        message = 'Te veel inlogpogingen. Wacht een minuut en probeer het opnieuw.';
+      } else message = detail(error);
+    } finally {
+      loggingIn = false;
+    }
+  }
+
+  async function logout() {
+    if (loggingOut) return;
+    const current = ++revision;
+    verifying = false;
+    loggingOut = true;
+    message = '';
+    try {
+      await client.logout();
+      clearSession();
+    } catch (error) {
+      if (current !== revision) return;
+      message = 'Uitloggen is mislukt. ' + detail(error);
+      view = 'checking';
+      void verify();
+    } finally {
+      loggingOut = false;
+    }
+  }
+
+  function retry() {
+    message = '';
+    view = 'checking';
+    void verify();
+  }
+
+  onMount(() => {
+    void verify();
+    function recheck() {
+      if (view === 'status' && !loggingOut && !document.hidden) void verify('background');
+    }
+    const timer = setInterval(recheck, 30000);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      ++revision;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  });
 </script>
 
 <svelte:head><title>LabPilot</title></svelte:head>
@@ -16,7 +126,37 @@
     <span class="mark" aria-hidden="true">⌁</span>
     <h1>LabPilot</h1>
   </header>
+  {#if view === 'checking'}
+    <section><p role="status">Sessie controleren…</p></section>
+  {:else if view === 'error'}
+    <section>
+      <h2>Sessiecontrole mislukt</h2>
+      <p role="alert">{message}</p>
+      <button onclick={retry}>Opnieuw proberen</button>
+    </section>
+  {:else if view === 'login'}
+    <section aria-labelledby="login">
+      <h2 id="login">Inloggen</h2>
+      <p>Gebruik je lokale LabPilot-account.</p>
+      <form method="post" onsubmit={login}>
+        <label for="username">Gebruikersnaam</label>
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" bind:value={username} required />
+        <label for="password">Wachtwoord</label>
+        <div class="password">
+          <input id="password" name="password" autocomplete="current-password" type={visible ? 'text' : 'password'} bind:value={password} required />
+          <button type="button" class="secondary" aria-controls="password" aria-label={visible ? 'Wachtwoord verbergen' : 'Wachtwoord tonen'} onclick={() => visible = !visible}>{visible ? 'Verbergen' : 'Tonen'}</button>
+        </div>
+        {#if message}<p role="alert">{message}</p>{/if}
+        <button type="submit" disabled={loggingIn}>{loggingIn ? 'Bezig met inloggen…' : 'Inloggen'}</button>
+      </form>
+    </section>
+  {:else if user}
   <section aria-labelledby="status">
+    <div class="account">
+      <div><strong>{user.username}</strong><br/>Rol · {user.role}</div>
+      <button class="secondary" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Bezig met uitloggen…' : 'Uitloggen'}</button>
+    </div>
+    {#if message}<p role="alert">{message}</p>{/if}
     <h2 id="status">Serverstatus</h2>
     <div aria-live="polite">
       <dl>
@@ -34,11 +174,12 @@
         <p>Serverversie ophalen mislukt. {result.versionError}</p>
       {/if}
     </div>
-    <button onclick={refresh} disabled={!result}>
+    <button onclick={() => verify()} disabled={!result || loggingOut}>
       <span aria-hidden="true">↻</span>
       {result?.connected && result.version ? 'Status vernieuwen' : 'Opnieuw proberen'}
     </button>
   </section>
+  {/if}
 </main>
 
 <style>
@@ -61,4 +202,15 @@
   button span { margin-right: .4rem; }
   button:hover:enabled { background: #226454; }
   button:disabled { opacity: .65; cursor: wait; }
+  form { display: grid; gap: .55rem; margin-top: 1.5rem; }
+  label { font-weight: 600; }
+  label:not(:first-child) { margin-top: .65rem; }
+  input { width: 100%; min-width: 0; border: 1px solid #83988d; border-radius: .5rem; padding: .8rem; font: inherit; color: inherit; }
+  .password, .account { display: flex; gap: .5rem; align-items: center; }
+  .account { justify-content: space-between; flex-wrap: wrap; margin-bottom: 1.5rem; overflow-wrap: anywhere; }
+  .secondary { background: #e8efe9; color: #184a40; }
+  .secondary:hover:enabled { background: #d9e7dc; }
+  form button[type="submit"] { margin-top: 1rem; }
+  :focus-visible { outline: 3px solid #28644e; outline-offset: 3px; }
+  [role="alert"] { color: #8a3320; }
 </style>
