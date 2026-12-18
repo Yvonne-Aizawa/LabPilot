@@ -142,6 +142,8 @@ Rolwijzigingen gelden vanaf het volgende verzoek. Deactivering en beide wachtwoo
 
 ## Testen in ProPR
 
-Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Gebruik in niet-interactieve agent-shells `bash .propr/cargo.sh` in plaats van `cargo` om de juiste toolchain te gebruiken. De wrapper werkt ook wanneer Cargo niet op het overgeërfde PATH staat. Na afloop voert ProPR de vier controles voor opmaak, compilatie, Clippy en tests afzonderlijk uit. ProPR leest `.propr/workflow.yml` van de basisbranch. Controleer bij de eerste nieuwe taak na de merge de toolchain in het hooklog en de vier validatieresultaten in het taakoverzicht.
+Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Gebruik in niet-interactieve agent-shells `bash .propr/cargo.sh` in plaats van `cargo` om de juiste toolchain te gebruiken. De wrapper werkt ook wanneer Cargo niet op het overgeërfde PATH staat. Na afloop controleert ProPR de definitieve werkbestanden. Naast de vier Rust-controles voor opmaak, compilatie, Clippy en tests voert ProPR bij elke taak in `frontend/` achtereenvolgens `npm ci --engine-strict`, `npm run check`, `npm test` en `npm run build` uit. De installatie gebruikt `package-lock.json` en stopt als de Node.js-versie van de taakomgeving niet voldoet aan de eisen in `package.json`.
+
+ProPR leest `.propr/workflow.yml` van de basisbranch. Controleer bij de eerste frontendtaak na de merge de toolchain in het hooklog en de afzonderlijke Rust- en frontendstappen in het taakoverzicht.
 
 De setup en wrapper kunnen zonder Rust-download worden gecontroleerd met `bash .propr/test-setup.sh`. Deze regressietest simuleert Rustup buiten PATH en controleert argument- en foutdoorgifte.
