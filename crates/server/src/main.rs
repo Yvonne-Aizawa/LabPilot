@@ -21,13 +21,21 @@ fn setting<T: FromStr>(name: &str, default: T, expected: &str) -> io::Result<T> 
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    if let Some(argument) = env::args_os().nth(1) {
-        if argument == "--version" {
+    let args: Vec<_> = env::args().skip(1).collect();
+    let admin = match args.as_slice() {
+        [flag, ..] if flag == "--version" => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            return Ok(());
         }
-        return Ok(());
-    }
-
+        [command, username] if command == "init-admin" => Some(username),
+        [] => None,
+        [command, ..] if command == "init-admin" => {
+            return Err(io::Error::other(
+                "Gebruik: labpilot-server [--version | init-admin GEBRUIKERSNAAM]",
+            ))
+        }
+        _ => return Ok(()),
+    };
     tracing_subscriber::fmt()
         .json()
         .with_max_level(tracing::Level::INFO)
@@ -51,6 +59,11 @@ async fn main() -> io::Result<()> {
                 "Initialiseren of migreren van de SQLite-database mislukt: {err}"
             ))
         })?;
+    if let Some(username) = admin {
+        let password = rpassword::prompt_password("Wachtwoord: ")?;
+        return labpilot_server::auth::init_admin(&database, username, password).await;
+    }
+    let secure = setting("LABPILOT_SECURE_COOKIE", false, "true of false")?;
     let listener = TcpListener::bind(address).await.map_err(|err| {
         io::Error::new(err.kind(), format!("Luisteren op {address} mislukt: {err}"))
     })?;
@@ -72,12 +85,24 @@ async fn main() -> io::Result<()> {
     };
 
     tracing::info!(address = %listener.local_addr()?, "Server gestart");
-    axum::serve(listener, labpilot_server::router())
+    let cleanup_pool = database.clone();
+    let cleanup = tokio::spawn(async move {
+        loop {
+            if labpilot_server::auth::cleanup(&cleanup_pool).await.is_err() {
+                tracing::warn!("Opruimen van verlopen sessies mislukt");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+    let app =
+        labpilot_server::router().merge(labpilot_server::auth::routes(database.clone(), secure));
+    axum::serve(listener, app)
         .with_graceful_shutdown(async {
             shutdown.await;
             tracing::info!("Lopende verzoeken afronden");
         })
         .await?;
+    cleanup.abort();
     database.close().await;
     tracing::info!("Server afgesloten");
     Ok(())

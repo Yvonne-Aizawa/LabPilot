@@ -77,7 +77,25 @@ LABPILOT_DATABASE_URL=sqlite:///tmp/labpilot.db bash .propr/cargo.sh run --locke
 
 De server gebruikt WAL en controleert foreign keys op elke verbinding. Vóór het openen van de HTTP-poort voert SQLx openstaande migraties uit. Bij een fout stopt de server met een melding. Met `--version` blijft de database onaangeroerd.
 
-Voeg voor elke schemawijziging een bestand `migrations/<versie>_<omschrijving>.sql` toe met een uniek, oplopend nummer, bijvoorbeeld `0002_locaties.sql`. Laat eerder toegepaste migraties intact. Bouw en start de server opnieuw om de ingebouwde migraties uit te voeren. SQLx registreert de versies en controlesommen in `_sqlx_migrations`.
+Voeg voor elke schemawijziging een bestand `migrations/<versie>_<omschrijving>.sql` toe met een uniek, oplopend nummer, bijvoorbeeld `0003_locaties.sql`. Laat eerder toegepaste migraties intact. Bouw en start de server opnieuw om de ingebouwde migraties uit te voeren. SQLx registreert de versies en controlesommen in `_sqlx_migrations`.
+
+## Lokale authenticatie
+
+Maak vanuit dezelfde werkmap en met dezelfde `LABPILOT_DATABASE_URL` als de server het eerste beheerdersaccount aan.
+
+```sh
+bash .propr/cargo.sh run --locked -p labpilot-server -- init-admin beheerder
+```
+
+Typ het wachtwoord bij de verborgen terminalprompt. De opdracht gebruikt Argon2id met een willekeurige salt en weigert initialisatie zodra er een gebruiker bestaat.
+
+1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401. Per serverproces zijn er maximaal tien inlogpogingen per schuivende minuut voor alle gebruikers samen. Extra pogingen geven 429.
+2. Stuur de cookie mee met `GET /api/v1/auth/me` voor de interne `id` en `username`. Zonder geldige sessie volgt 401.
+3. Stuur de cookie en `X-LabPilot-CSRF: 1` mee met `POST /api/v1/auth/logout`. Bij HTTP 204 is de sessie ingetrokken en wist de client de cookie. De verplichte header op beide POST-routes voorkomt cross-origin formulierverzoeken. Sta op een reverse proxy geen cross-origin verzoeken met deze header toe.
+
+Elke login maakt een afzonderlijke sessie voor acht uur. SQLite bewaart de SHA-256-hash van het willekeurige token, zodat herstarten bestaande sessies behoudt. Verlopen sessies verliezen direct toegang. De server ruimt ze bij opstarten en vervolgens elke minuut op.
+
+De hostgebonden cookie gebruikt `HttpOnly`, `SameSite=Strict` en `Path=/`. Voor lokale HTTP-ontwikkeling op loopback staat `LABPILOT_SECURE_COOKIE` standaard op `false`. Gebruik voor externe toegang een HTTPS-reverse-proxy, houd de HTTP-backend privé en start de server met `LABPILOT_SECURE_COOKIE=true` om de cookie uitsluitend via HTTPS te versturen.
 
 ## Testen in ProPR
 

@@ -1,3 +1,4 @@
+pub mod auth;
 use axum::{
     extract::{MatchedPath, Request},
     middleware::{self, Next},
@@ -33,7 +34,10 @@ async fn version() -> Json<Version> {
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(health, version), components(schemas(Health, Version)))]
+#[openapi(
+    paths(health, version, auth::login, auth::me, auth::logout),
+    components(schemas(Health, Version, auth::Credentials, auth::Identity))
+)]
 struct Api;
 
 async fn log_request(request: Request, next: Next) -> Response {
