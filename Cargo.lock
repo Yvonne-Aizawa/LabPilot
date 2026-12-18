@@ -723,6 +723,10 @@ dependencies = [
 [[package]]
 name = "labpilot-providers"
 version = "0.1.0"
+dependencies = [
+ "labpilot-core",
+ "tokio",
+]
 
 [[package]]
 name = "labpilot-server"
