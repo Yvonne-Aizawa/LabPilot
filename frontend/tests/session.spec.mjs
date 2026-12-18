@@ -259,5 +259,15 @@ for (const focus of ['Menu', 'Dashboard']) {
     await page.setViewportSize({ width: 320, height: 800 });
     await expect(menu).toBeVisible();
     await expect(dashboard).toBeHidden();
+    await expect(menu).toBeFocused();
+
+    await page.setViewportSize({ width: 641, height: 800 });
+    await expect(dashboard).toBeFocused();
+    await page.keyboard.press('Tab');
+    const account = page.getByRole('button', { name: 'Account' });
+    await expect(account).toBeFocused();
+    await page.setViewportSize({ width: 320, height: 800 });
+    await expect(menu).toBeVisible();
+    await expect(account).toBeFocused();
   });
 }

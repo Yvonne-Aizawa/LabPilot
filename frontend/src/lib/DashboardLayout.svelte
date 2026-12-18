@@ -16,7 +16,10 @@
   onMount(() => {
     const mobile = window.matchMedia(mobileQuery);
     function layoutChanged() {
-      if (mobile.matches) return;
+      if (mobile.matches) {
+        if (menu !== 'navigation' && document.activeElement === dashboardLink) navigationButton.focus();
+        return;
+      }
       if (menu === 'navigation') menu = null;
       if (document.activeElement === navigationButton) dashboardLink.focus();
     }
@@ -42,7 +45,11 @@
       }}
       aria-expanded={menu === 'navigation'} onclick={() => menu = menu === 'navigation' ? null : 'navigation'}>Menu</button>
     <nav id="navigation" aria-label="Hoofdnavigatie" class:expanded={menu === 'navigation'}>
-      <a bind:this={dashboardLink} href="/" aria-current="page" onclick={() => { if (menu === 'navigation') close(); }}>Dashboard</a>
+      <a bind:this={dashboardLink} href="/" aria-current="page"
+        onblur={(event) => {
+          if (!event.relatedTarget && menu !== 'navigation' && window.matchMedia(mobileQuery).matches) navigationButton.focus();
+        }}
+        onclick={() => { if (menu === 'navigation') close(); }}>Dashboard</a>
     </nav>
     <div class="account">
       <button bind:this={accountButton} aria-expanded={menu === 'account'} aria-controls="account-panel"
