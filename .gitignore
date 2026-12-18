@@ -1,1 +1,4 @@
 /target/
+/labpilot.db
+/labpilot.db-wal
+/labpilot.db-shm

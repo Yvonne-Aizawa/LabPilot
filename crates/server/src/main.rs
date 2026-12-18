@@ -39,6 +39,18 @@ async fn main() -> io::Result<()> {
     )?;
     let port = setting("LABPILOT_PORT", 8080u16, "een poortnummer van 0 tot 65535")?;
     let address = SocketAddr::new(host, port);
+    let database_url = setting(
+        "LABPILOT_DATABASE_URL",
+        labpilot_database::DEFAULT_URL.to_owned(),
+        "een SQLite-URL",
+    )?;
+    let database = labpilot_database::open(&database_url)
+        .await
+        .map_err(|err| {
+            io::Error::other(format!(
+                "Initialiseren of migreren van de SQLite-database mislukt: {err}"
+            ))
+        })?;
     let listener = TcpListener::bind(address).await.map_err(|err| {
         io::Error::new(err.kind(), format!("Luisteren op {address} mislukt: {err}"))
     })?;
@@ -66,6 +78,7 @@ async fn main() -> io::Result<()> {
             tracing::info!("Lopende verzoeken afronden");
         })
         .await?;
+    database.close().await;
     tracing::info!("Server afgesloten");
     Ok(())
 }

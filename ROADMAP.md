@@ -26,7 +26,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 ### Fase 0 — Architectuur
 
 - [x] Maak een Rust-workspace met afzonderlijke modules voor kernlogica, server en providers.
-- [ ] Bouw een REST API met Axum en publiceer de OpenAPI-specificatie.
+- [x] Bouw een REST API met Axum en publiceer de OpenAPI-specificatie.
 - [ ] Verbind de SvelteKit-frontend in TypeScript met de API.
 - [ ] Richt SQLite en versiegebonden databasemigraties in.
 - [ ] Implementeer authenticatie, gebruikersbeheer en autorisatie voor beheeracties.
