@@ -12,6 +12,7 @@
   let busy = $state(false);
   let message = $state('');
   let revision = 0;
+  let verifying = false;
 
   function clearSession() {
     user = result = undefined;
@@ -24,7 +25,9 @@
     return error instanceof Error ? error.message : 'Probeer het opnieuw.';
   }
 
-  async function verify(refreshStatus = true) {
+  async function verify(reason: 'refresh' | 'background' | 'login' = 'refresh') {
+    if (reason === 'background' && verifying) return;
+    verifying = true;
     const current = ++revision;
     const hadSession = !!user;
     try {
@@ -32,7 +35,7 @@
       if (current !== revision) return;
       user = identity;
       view = 'status';
-      if (refreshStatus || !result) {
+      if (reason !== 'background' || !result) {
         result = undefined;
         const status = await checkServer(client);
         if (current === revision) result = status;
@@ -41,11 +44,15 @@
       if (current !== revision) return;
       clearSession();
       if (error instanceof HttpError && error.status === 401) {
-        message = hadSession ? 'Je sessie is verlopen. Log opnieuw in.' : '';
+        if (reason === 'login') {
+          message = 'De sessie kon niet worden gestart. Controleer of cookies zijn ingeschakeld en probeer opnieuw.';
+        } else message = hadSession ? 'Je sessie is verlopen. Log opnieuw in.' : '';
       } else {
         view = 'error';
         message = detail(error);
       }
+    } finally {
+      if (current === revision) verifying = false;
     }
   }
 
@@ -59,7 +66,7 @@
       password = username = '';
       visible = false;
       view = 'checking';
-      await verify();
+      await verify('login');
     } catch (error) {
       if (error instanceof HttpError && error.status === 401) {
         message = 'De gebruikersnaam of het wachtwoord is onjuist.';
@@ -74,6 +81,7 @@
   async function logout() {
     if (busy) return;
     ++revision;
+    verifying = false;
     busy = true;
     message = '';
     try {
@@ -95,7 +103,7 @@
   onMount(() => {
     void verify();
     function recheck() {
-      if (view === 'status' && !busy && !document.hidden) void verify(false);
+      if (view === 'status' && !busy && !document.hidden) void verify('background');
     }
     const timer = setInterval(recheck, 30000);
     document.addEventListener('visibilitychange', recheck);

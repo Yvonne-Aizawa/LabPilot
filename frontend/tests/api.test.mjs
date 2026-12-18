@@ -47,11 +47,12 @@ test('ongeldige JSON, status en versie worden afgewezen', async () => {
 });
 
 test('auth gebruikt relatieve routes, sessiecookies en CSRF bij beide POST-verzoeken', async () => {
+  /** @type {Array<RequestInit & { path: RequestInfo | URL }>} */
   const calls = [];
   const identity = { username: 'demo', role: 'viewer' };
   const client = createClient(async (path, options) => {
     calls.push({ path, ...options });
-    return path.endsWith('/me') ? Response.json(identity) : new Response(null, { status: 204 });
+    return path === '/api/v1/auth/me' ? Response.json(identity) : new Response(null, { status: 204 });
   });
   await client.login('demo', 'test');
   assert.deepEqual(await client.me(), identity);
@@ -59,12 +60,13 @@ test('auth gebruikt relatieve routes, sessiecookies en CSRF bij beide POST-verzo
   assert.deepEqual(calls.map(call => call.path), [
     '/api/v1/auth/login', '/api/v1/auth/me', '/api/v1/auth/logout'
   ]);
+  assert.ok(typeof calls[0].body === 'string');
   assert.deepEqual(JSON.parse(calls[0].body), { username: 'demo', password: 'test' });
-  assert.equal(calls[0].headers['Content-Type'], 'application/json');
+  assert.equal(new Headers(calls[0].headers).get('Content-Type'), 'application/json');
   for (const call of calls) assert.equal(call.credentials, 'same-origin');
   for (const call of [calls[0], calls[2]]) {
     assert.equal(call.method, 'POST');
-    assert.equal(call.headers['X-LabPilot-CSRF'], '1');
+    assert.equal(new Headers(call.headers).get('X-LabPilot-CSRF'), '1');
   }
 });
 
