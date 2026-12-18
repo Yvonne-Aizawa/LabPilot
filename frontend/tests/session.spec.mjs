@@ -58,6 +58,7 @@ test('uitloggen tijdens het ophalen van de versie houdt de status verborgen', as
   const requested = page.waitForRequest('**/api/v1/version');
   await page.goto('/');
   await requested;
+  await page.getByRole('button', { name: 'Account' }).click();
   await page.getByRole('button', { name: 'Uitloggen' }).click();
   await expect(page.getByRole('heading', { name: 'Inloggen' })).toBeVisible();
   const finished = page.waitForResponse('**/api/v1/version');
@@ -91,6 +92,7 @@ test('na inloggen kan uitloggen al tijdens de statuscontrole', async ({ page }) 
   const requested = page.waitForRequest('**/api/v1/version');
   await page.getByRole('button', { name: 'Inloggen' }).click();
   await requested;
+  await page.getByRole('button', { name: 'Account' }).click();
   await page.getByRole('button', { name: 'Uitloggen', exact: true }).click();
   const finished = page.waitForResponse('**/api/v1/version');
   version.resolve(undefined);
@@ -118,6 +120,7 @@ test('mislukt uitloggen herstelt een onderbroken statuscontrole', async ({ page 
   const requested = page.waitForRequest('**/api/v1/version');
   await page.goto('/');
   await requested;
+  await page.getByRole('button', { name: 'Account' }).click();
   await page.getByRole('button', { name: 'Uitloggen' }).click();
   await expect(page.getByRole('alert')).toContainText('Uitloggen is mislukt');
   await expect(page.locator('.version')).toHaveText('2');
@@ -145,6 +148,7 @@ for (const status of [200, 401, 503]) {
       await pending.promise;
       await route.fulfill(status === 200 ? { json: identity } : { status });
     });
+    await page.getByRole('button', { name: 'Account' }).click();
     await page.getByRole('button', { name: 'Uitloggen' }).click();
     try {
       await expect(page.getByRole('status')).toHaveText('Sessie controleren…');
@@ -162,5 +166,108 @@ for (const status of [200, 401, 503]) {
       await expect(page.getByRole('heading', { name: 'Sessiecontrole mislukt' })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Opnieuw proberen' })).toBeEnabled();
     }
+  });
+}
+
+for (const width of [1280, 320]) {
+  test(`dashboard herstelt de sessie en ondersteunt toetsenbordbediening bij ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const restore = Promise.withResolvers();
+    await page.route('**/api/v1/auth/me', async route => {
+      await restore.promise;
+      await route.fulfill({ json: { username: 'demo', role: 'viewer' } });
+    });
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.goto('/');
+    await expect(page.getByRole('status')).toHaveText('Sessie controleren…');
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCount(0);
+    restore.resolve(undefined);
+    await expect(page.getByText('Nog geen inventaris beschikbaar')).toBeVisible();
+
+    const link = page.getByRole('link', { name: 'Dashboard' });
+    if (width === 320) {
+      const menu = page.getByRole('button', { name: 'Menu' });
+      await expect(link).toBeHidden();
+      await menu.press('Enter');
+      await page.keyboard.press('Tab');
+      await expect(link).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeFocused();
+      await menu.press('Space');
+    }
+    await expect(link).toHaveAttribute('aria-current', 'page');
+    await link.press('Enter');
+    await expect(page).toHaveURL(/\/$/);
+    const account = page.getByRole('button', { name: 'Account' });
+    await account.press('Enter');
+    await expect(page.getByText('demo', { exact: true })).toBeVisible();
+    await expect(page.getByText('Rol · viewer')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('button', { name: 'Uitloggen' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(account).toBeFocused();
+    await expect(page.getByRole('button', { name: 'Uitloggen' })).toBeHidden();
+
+    await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401 }));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(page.getByRole('alert')).toHaveText('Je sessie is verlopen. Log opnieuw in.');
+    await expect(account).toHaveCount(0);
+  });
+}
+
+test('op mobiel kan de gebruiker een mislukte statuscontrole herhalen en uitloggen', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.route('**/api/v1/auth/me', route =>
+    route.fulfill({ json: { username: 'demo', role: 'viewer' } }));
+  await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/health', route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+  await page.route('**/api/v1/auth/logout', route => route.fulfill({ status: 204 }));
+  await page.goto('/');
+  await expect(page.getByText('Controle mislukt', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Opnieuw proberen' }).click();
+  await expect(page.getByText('Bereikbaar', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Account' }).click();
+  await page.getByRole('button', { name: 'Uitloggen' }).click();
+  await expect(page.getByRole('heading', { name: 'Inloggen' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCount(0);
+});
+
+for (const focus of ['Menu', 'Dashboard']) {
+  test(`mobiele navigatie sluit bij verbreden met focus op ${focus}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.route('**/api/v1/auth/me', route =>
+      route.fulfill({ json: { username: 'demo', role: 'viewer' } }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.goto('/');
+
+    const menu = page.getByRole('button', { name: 'Menu' });
+    const dashboard = page.getByRole('link', { name: 'Dashboard' });
+    await menu.press('Enter');
+    if (focus === 'Dashboard') await page.keyboard.press('Tab');
+    await expect(focus === 'Dashboard' ? dashboard : menu).toBeFocused();
+
+    await page.setViewportSize({ width: 641, height: 800 });
+    await expect(page.locator('button[aria-controls="navigation"]')).toHaveAttribute('aria-expanded', 'false');
+    await expect(dashboard).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dashboard).toBeFocused();
+
+    await page.setViewportSize({ width: 320, height: 800 });
+    await expect(menu).toBeVisible();
+    await expect(dashboard).toBeHidden();
+    await expect(menu).toBeFocused();
+
+    await page.setViewportSize({ width: 641, height: 800 });
+    await expect(dashboard).toBeFocused();
+    await page.keyboard.press('Tab');
+    const account = page.getByRole('button', { name: 'Account' });
+    await expect(account).toBeFocused();
+    await page.setViewportSize({ width: 320, height: 800 });
+    await expect(menu).toBeVisible();
+    await expect(account).toBeFocused();
   });
 }
