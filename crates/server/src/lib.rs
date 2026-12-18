@@ -1,0 +1,60 @@
+use axum::{
+    extract::{MatchedPath, Request},
+    middleware::{self, Next},
+    response::{Html, Response},
+    routing::get,
+    Json, Router,
+};
+use serde::Serialize;
+use utoipa::{OpenApi, ToSchema};
+
+#[derive(Serialize, ToSchema)]
+struct Health {
+    status: &'static str,
+}
+
+#[derive(Serialize, ToSchema)]
+struct Version {
+    version: &'static str,
+}
+
+/// Controleer of de server bereikbaar is.
+#[utoipa::path(get, path = "/health", responses((status = 200, description = "Server bereikbaar", body = Health)))]
+async fn health() -> Json<Health> {
+    Json(Health { status: "ok" })
+}
+
+/// Lees de pakketversie van de server.
+#[utoipa::path(get, path = "/api/v1/version", responses((status = 200, description = "Pakketversie", body = Version)))]
+async fn version() -> Json<Version> {
+    Json(Version {
+        version: env!("CARGO_PKG_VERSION"),
+    })
+}
+
+#[derive(OpenApi)]
+#[openapi(paths(health, version), components(schemas(Health, Version)))]
+struct Api;
+
+async fn log_request(request: Request, next: Next) -> Response {
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let response = next.run(request).await;
+    tracing::info!(
+        route = route.as_ref().map_or("onbekend", MatchedPath::as_str),
+        status = response.status().as_u16(),
+        "Verzoek afgehandeld"
+    );
+    response
+}
+
+pub fn router() -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/v1/version", get(version))
+        .route(
+            "/api/v1/openapi.json",
+            get(|| async { Json(Api::openapi()) }),
+        )
+        .route("/docs", get(|| async { Html(include_str!("docs.html")) }))
+        .layer(middleware::from_fn(log_request))
+}

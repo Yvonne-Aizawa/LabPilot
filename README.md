@@ -43,6 +43,30 @@ bash .propr/cargo.sh run --locked -p labpilot-server -- --version
 
 De laatste opdracht start de server, toont de pakketnaam en versie en sluit direct af.
 
+## HTTP-server starten
+
+Start de server vanuit de hoofdmap met de standaardinstelling `127.0.0.1:8080`.
+
+```sh
+bash .propr/cargo.sh run --locked -p labpilot-server
+```
+
+Stel desgewenst `LABPILOT_HOST` in op een IPv4- of IPv6-adres en `LABPILOT_PORT` op een poortnummer van 0 tot 65535. Bij poort 0 kiest het besturingssysteem een vrije poort. Het opstartlog toont het luisteradres.
+
+```sh
+LABPILOT_HOST=::1 LABPILOT_PORT=9000 bash .propr/cargo.sh run --locked -p labpilot-server
+```
+
+Controleer bij de standaardinstellingen de drie JSON-routes vanuit een tweede terminal.
+
+```sh
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS http://127.0.0.1:8080/api/v1/version
+curl -fsS http://127.0.0.1:8080/api/v1/openapi.json
+```
+
+Open `http://127.0.0.1:8080/docs` in een browser om de gedocumenteerde verzoeken lokaal uit te voeren. Stop de server met Ctrl+C of op Unix met SIGTERM. Lopende verzoeken worden eerst afgerond.
+
 ## Testen in ProPR
 
 Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Gebruik in niet-interactieve agent-shells `bash .propr/cargo.sh` in plaats van `cargo` om de juiste toolchain te gebruiken. De wrapper werkt ook wanneer Cargo niet op het overgeërfde PATH staat. Na afloop voert ProPR de vier controles voor opmaak, compilatie, Clippy en tests afzonderlijk uit. ProPR leest `.propr/workflow.yml` van de basisbranch. Controleer bij de eerste nieuwe taak na de merge de toolchain in het hooklog en de vier validatieresultaten in het taakoverzicht.

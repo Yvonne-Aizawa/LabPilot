@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="nl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LabPilot API</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #172f39; background: #f4f7f7 }
+  main { max-width: 48rem; margin: 8vh auto; padding: 1rem }
+  h1 { margin-bottom: 0 }
+  a { color: #166066 }
+  article { margin: 1.25rem 0; padding: 1.4rem; border: 1px solid #c9d6d7; border-radius: .5rem; background: white }
+  h2 { font: bold 1.2rem monospace; margin: 0 }
+  button { padding: .5rem .85rem; background: #175c63; color: white; border: 0; border-radius: .3rem; cursor: pointer }
+  pre { background: #edf3f3; padding: .8rem; overflow: auto }
+  pre:empty { display: none }
+</style>
+<main>
+<h1>LabPilot API</h1>
+<a id="spec" href="/api/v1/openapi.json">OpenAPI-specificatie (JSON)</a>
+<section id="routes" aria-label="Endpoints"></section>
+</main>
+<script type="module">
+const routes = document.querySelector('#routes');
+try {
+  const response = await fetch(document.querySelector('#spec').href);
+  if (!response.ok) throw new Error(response.status);
+  const api = await response.json();
+  for (const [path, {get}] of Object.entries(api.paths)) {
+    if (!get) continue;
+    const card = document.createElement('article');
+    const title = document.createElement('h2');
+    title.textContent = 'GET ' + path;
+    const summary = document.createElement('p');
+    summary.textContent = get.summary || get.responses['200'].description;
+    const button = document.createElement('button');
+    button.textContent = 'Verzoek uitvoeren';
+    const result = document.createElement('pre');
+    result.setAttribute('aria-live', 'polite');
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const response = await fetch(path);
+        result.textContent = 'HTTP ' + response.status + '\n' + JSON.stringify(await response.json(), null, 2);
+      } catch {
+        result.textContent = 'Verzoek mislukt.';
+      } finally {
+        button.disabled = false;
+      }
+    };
+    card.append(title, summary, button, result);
+    routes.append(card);
+  }
+} catch {
+  routes.textContent = 'De OpenAPI-specificatie kon niet worden geladen.';
+}
+</script>
+</html>
