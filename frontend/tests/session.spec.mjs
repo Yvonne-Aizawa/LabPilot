@@ -129,3 +129,38 @@ test('mislukt uitloggen herstelt een onderbroken statuscontrole', async ({ page 
   await expect(page.locator('.version')).toHaveText('2');
   await expect(page.getByRole('button', { name: 'Status vernieuwen' })).toBeEnabled();
 });
+
+for (const status of [200, 401, 503]) {
+  test(`verloren uitlogantwoord met volledige status controleert de sessie opnieuw (HTTP ${status})`, async ({ page }) => {
+    const identity = { username: 'demo', role: 'viewer' };
+    await page.route('**/api/v1/auth/me', route => route.fulfill({ json: identity }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.route('**/api/v1/auth/logout', route => route.abort());
+    await page.goto('/');
+    await expect(page.locator('.version')).toHaveText('1');
+
+    const pending = Promise.withResolvers();
+    await page.route('**/api/v1/auth/me', async route => {
+      await pending.promise;
+      await route.fulfill(status === 200 ? { json: identity } : { status });
+    });
+    await page.getByRole('button', { name: 'Uitloggen' }).click();
+    try {
+      await expect(page.getByRole('status')).toHaveText('Sessie controleren…');
+      await expect(page.getByRole('heading', { name: 'Serverstatus' })).toHaveCount(0);
+    } finally {
+      pending.resolve(undefined);
+    }
+
+    if (status === 401) {
+      await expect(page.getByRole('button', { name: 'Inloggen' })).toBeVisible();
+    } else if (status === 200) {
+      await expect(page.locator('.version')).toHaveText('1');
+      await expect(page.getByRole('alert')).toContainText('Uitloggen is mislukt');
+    } else {
+      await expect(page.getByRole('heading', { name: 'Sessiecontrole mislukt' })).toBeVisible();
+      await expect(page.getByRole('button', { name: 'Opnieuw proberen' })).toBeEnabled();
+    }
+  });
+}

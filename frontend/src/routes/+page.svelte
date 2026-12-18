@@ -92,7 +92,8 @@
     } catch (error) {
       if (current !== revision) return;
       message = 'Uitloggen is mislukt. ' + detail(error);
-      if (!result) void verify();
+      view = 'checking';
+      void verify();
     } finally {
       loggingOut = false;
     }
