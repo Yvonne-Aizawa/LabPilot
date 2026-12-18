@@ -38,11 +38,22 @@ try {
     result.setAttribute('aria-live', 'polite');
     button.onclick = async () => {
       button.disabled = true;
+      result.textContent = '';
       try {
         const response = await fetch(path);
-        result.textContent = 'HTTP ' + response.status + '\n' + JSON.stringify(await response.json(), null, 2);
+        result.textContent = 'HTTP ' + response.status;
+        const body = await response.text();
+        if (body) {
+          let display = body;
+          try {
+            display = JSON.stringify(JSON.parse(body), null, 2);
+          } catch {
+            // Toon ook antwoorden in platte tekst.
+          }
+          result.textContent += '\n' + display;
+        }
       } catch {
-        result.textContent = 'Verzoek mislukt.';
+        result.textContent += result.textContent ? '\nAntwoord lezen mislukt.' : 'Verzoek mislukt.';
       } finally {
         button.disabled = false;
       }

@@ -21,13 +21,20 @@ fn setting<T: FromStr>(name: &str, default: T, expected: &str) -> io::Result<T> 
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    let args: Vec<_> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
     let admin = match args.as_slice() {
         [flag, ..] if flag == "--version" => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        [command, username] if command == "init-admin" => Some(username),
+        [command, username] if command == "init-admin" => {
+            Some(username.to_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Gebruikersnaam moet UTF-8 zijn",
+                )
+            })?)
+        }
         [] => None,
         [command, ..] if command == "init-admin" => {
             return Err(io::Error::other(
