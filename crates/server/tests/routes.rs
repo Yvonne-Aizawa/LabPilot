@@ -7,7 +7,13 @@ use tower::ServiceExt;
 
 async fn get(path: &str, content_type: &str) -> Vec<u8> {
     let request = Request::get(path).body(Body::empty()).unwrap();
-    let response = labpilot_server::router().oneshot(request).await.unwrap();
+    let response = labpilot_server::router(
+        sqlx::SqlitePool::connect_lazy("sqlite::memory:").unwrap(),
+        false,
+    )
+    .oneshot(request)
+    .await
+    .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["content-type"], content_type);
     to_bytes(response.into_body(), 1024 * 1024)

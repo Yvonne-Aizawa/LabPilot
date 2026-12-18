@@ -19,19 +19,52 @@ fn setting<T: FromStr>(name: &str, default: T, expected: &str) -> io::Result<T> 
     })
 }
 
+async fn open_database() -> io::Result<sqlx::SqlitePool> {
+    let database_url = setting(
+        "LABPILOT_DATABASE_URL",
+        labpilot_database::DEFAULT_URL.to_owned(),
+        "een SQLite-URL",
+    )?;
+    labpilot_database::open(&database_url).await.map_err(|err| {
+        io::Error::other(format!(
+            "Initialiseren of migreren van de SQLite-database mislukt: {err}"
+        ))
+    })
+}
+
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    if let Some(argument) = env::args_os().nth(1) {
-        if argument == "--version" {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let admin = match args.as_slice() {
+        [flag, ..] if flag == "--version" => {
             println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+            return Ok(());
         }
-        return Ok(());
-    }
-
+        [command, username] if command == "init-admin" => {
+            Some(username.to_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Gebruikersnaam moet UTF-8 zijn",
+                )
+            })?)
+        }
+        [] => None,
+        [command, ..] if command == "init-admin" => {
+            return Err(io::Error::other(
+                "Gebruik: labpilot-server [--version | init-admin GEBRUIKERSNAAM]",
+            ))
+        }
+        _ => return Ok(()),
+    };
     tracing_subscriber::fmt()
         .json()
         .with_max_level(tracing::Level::INFO)
         .init();
+    if let Some(username) = admin {
+        let database = open_database().await?;
+        let password = rpassword::prompt_password("Wachtwoord: ")?;
+        return labpilot_server::auth::init_admin(&database, username, password).await;
+    }
     let host = setting(
         "LABPILOT_HOST",
         IpAddr::from([127, 0, 0, 1]),
@@ -39,18 +72,8 @@ async fn main() -> io::Result<()> {
     )?;
     let port = setting("LABPILOT_PORT", 8080u16, "een poortnummer van 0 tot 65535")?;
     let address = SocketAddr::new(host, port);
-    let database_url = setting(
-        "LABPILOT_DATABASE_URL",
-        labpilot_database::DEFAULT_URL.to_owned(),
-        "een SQLite-URL",
-    )?;
-    let database = labpilot_database::open(&database_url)
-        .await
-        .map_err(|err| {
-            io::Error::other(format!(
-                "Initialiseren of migreren van de SQLite-database mislukt: {err}"
-            ))
-        })?;
+    let database = open_database().await?;
+    let secure = setting("LABPILOT_SECURE_COOKIE", false, "true of false")?;
     let listener = TcpListener::bind(address).await.map_err(|err| {
         io::Error::new(err.kind(), format!("Luisteren op {address} mislukt: {err}"))
     })?;
@@ -72,12 +95,26 @@ async fn main() -> io::Result<()> {
     };
 
     tracing::info!(address = %listener.local_addr()?, "Server gestart");
-    axum::serve(listener, labpilot_server::router())
-        .with_graceful_shutdown(async {
-            shutdown.await;
-            tracing::info!("Lopende verzoeken afronden");
-        })
-        .await?;
+    let cleanup_pool = database.clone();
+    let cleanup = tokio::spawn(async move {
+        loop {
+            if labpilot_server::auth::cleanup(&cleanup_pool).await.is_err() {
+                tracing::warn!("Opruimen van verlopen sessies mislukt");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+    let app = labpilot_server::router(database.clone(), secure);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        shutdown.await;
+        tracing::info!("Lopende verzoeken afronden");
+    })
+    .await?;
+    cleanup.abort();
     database.close().await;
     tracing::info!("Server afgesloten");
     Ok(())

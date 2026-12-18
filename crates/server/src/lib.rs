@@ -1,3 +1,4 @@
+pub mod auth;
 use axum::{
     extract::{MatchedPath, Request},
     middleware::{self, Next},
@@ -33,7 +34,10 @@ async fn version() -> Json<Version> {
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(health, version), components(schemas(Health, Version)))]
+#[openapi(
+    paths(health, version, auth::login, auth::me, auth::logout),
+    components(schemas(Health, Version, auth::Credentials, auth::Identity))
+)]
 struct Api;
 
 async fn log_request(request: Request, next: Next) -> Response {
@@ -47,7 +51,7 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
-pub fn router() -> Router {
+pub fn router(database: sqlx::SqlitePool, secure: bool) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/version", get(version))
@@ -56,5 +60,6 @@ pub fn router() -> Router {
             get(|| async { Json(Api::openapi()) }),
         )
         .route("/docs", get(|| async { Html(include_str!("docs.html")) }))
+        .merge(auth::routes(database, secure))
         .layer(middleware::from_fn(log_request))
 }
