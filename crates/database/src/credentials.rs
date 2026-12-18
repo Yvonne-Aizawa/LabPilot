@@ -59,14 +59,19 @@ impl CredentialStore {
         let cipher = XChaCha20Poly1305::new_from_slice(&key).map_err(|_| StoreError::Key)?;
         let fingerprint = Sha256::digest(&*key);
         // Ook twee gelijktijdige eerste gebruikers moeten dezelfde sleutel aanbieden.
-        sqlx::query("INSERT INTO credential_key VALUES (1, ?) ON CONFLICT(singleton) DO NOTHING")
-            .bind(fingerprint.as_slice())
-            .execute(&pool)
-            .await?;
+        sqlx::query(
+            "INSERT INTO credential_key (singleton, fingerprint)
+             SELECT 1, ? WHERE NOT EXISTS (SELECT 1 FROM provider_credentials)
+             ON CONFLICT(singleton) DO NOTHING",
+        )
+        .bind(fingerprint.as_slice())
+        .execute(&pool)
+        .await?;
         let stored: Vec<u8> =
             sqlx::query_scalar("SELECT fingerprint FROM credential_key WHERE singleton = 1")
-                .fetch_one(&pool)
-                .await?;
+                .fetch_optional(&pool)
+                .await?
+                .ok_or(StoreError::Key)?;
         if stored != fingerprint.as_slice() {
             return Err(StoreError::Key);
         }

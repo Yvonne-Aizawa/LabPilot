@@ -94,3 +94,32 @@ async fn credentials_survive_reopen_and_fail_closed() {
         assert!(!output.contains(&format!("{marker:?}")));
     }
 }
+
+#[tokio::test]
+async fn populated_store_refuses_to_initialize_missing_fingerprint() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("store.db").display());
+    let pool = open(&url).await.unwrap();
+    let key = dir.path().join("master.key");
+    fs::write(&key, [1; 32]).unwrap();
+    let store = CredentialStore::open(pool.clone(), &key).await.unwrap();
+    store.insert(7, b"fictional-token").await.unwrap();
+    drop(store);
+    sqlx::query("DELETE FROM credential_key")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for bytes in [[2; 32], [1; 32]] {
+        fs::write(&key, bytes).unwrap();
+        assert!(matches!(
+            CredentialStore::open(pool.clone(), &key).await,
+            Err(StoreError::Key)
+        ));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM credential_key")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}
