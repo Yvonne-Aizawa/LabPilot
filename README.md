@@ -70,7 +70,7 @@ Open `http://127.0.0.1:8080/docs` in een browser om de gedocumenteerde verzoeken
 
 ## Frontend starten
 
-Start de Rust-server zoals hierboven. Start daarna de SvelteKit-frontend met Node.js 22.17 of hoger in een tweede terminal.
+Start de Rust-server zoals hierboven. Start daarna de SvelteKit-frontend met Node.js `^22.17.0 || >=24` in een tweede terminal.
 
 ```sh
 cd frontend
