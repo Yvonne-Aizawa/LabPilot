@@ -1,6 +1,6 @@
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::{
+    collections::HashMap,
     io,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -41,7 +43,7 @@ pub async fn init_admin(pool: &SqlitePool, username: &str, password: String) -> 
 pub(crate) struct Auth {
     pool: SqlitePool,
     secure: bool,
-    attempts: Arc<Mutex<Vec<Instant>>>,
+    attempts: Arc<Mutex<HashMap<IpAddr, Vec<Instant>>>>,
 }
 
 pub fn routes(pool: SqlitePool, secure: bool) -> Router {
@@ -137,15 +139,21 @@ fn token_hash(headers: &HeaderMap) -> Option<Vec<u8>> {
 )]
 pub(crate) async fn login(
     State(state): State<Auth>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(input): Json<Credentials>,
 ) -> Result<Response, StatusCode> {
     {
         let mut attempts = state.attempts.lock().map_err(|_| INTERNAL)?;
-        attempts.retain(|t| t.elapsed() < Duration::from_secs(60));
+        let now = Instant::now();
+        attempts.retain(|_, window| {
+            window.retain(|t| now.duration_since(*t) < Duration::from_secs(60));
+            !window.is_empty()
+        });
+        let attempts = attempts.entry(peer.ip().to_canonical()).or_default();
         if attempts.len() >= 10 {
             return Err(StatusCode::TOO_MANY_REQUESTS);
         }
-        attempts.push(Instant::now());
+        attempts.push(now);
     }
     let row: Option<(i64, String)> =
         sqlx::query_as("SELECT id,password_hash FROM users WHERE username=?")

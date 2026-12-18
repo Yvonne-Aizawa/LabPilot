@@ -105,12 +105,15 @@ async fn main() -> io::Result<()> {
         }
     });
     let app = labpilot_server::router(database.clone(), secure);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            shutdown.await;
-            tracing::info!("Lopende verzoeken afronden");
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        shutdown.await;
+        tracing::info!("Lopende verzoeken afronden");
+    })
+    .await?;
     cleanup.abort();
     database.close().await;
     tracing::info!("Server afgesloten");

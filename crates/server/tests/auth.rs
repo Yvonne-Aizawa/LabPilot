@@ -1,11 +1,13 @@
 use axum::{
     body::{to_bytes, Body},
+    extract::connect_info::MockConnectInfo,
     http::{header, Request, StatusCode},
     response::Response,
     Router,
 };
 use labpilot_server::auth::{cleanup, init_admin, routes};
 use serde_json::json;
+use std::net::SocketAddr;
 use tower::ServiceExt;
 
 async fn request(
@@ -44,7 +46,13 @@ async fn first_admin_is_atomic_and_logins_are_limited() {
     );
     assert_ne!(a.is_ok(), b.is_ok());
     let name = if a.is_ok() { "a" } else { "b" };
-    let app = routes(pool, false);
+    let router = routes(pool, false);
+    let client = |ip, port| {
+        router
+            .clone()
+            .layer(MockConnectInfo(SocketAddr::from((ip, port))))
+    };
+    let app = client([127, 0, 0, 1], 1000);
     for i in 0..10 {
         let user = if i % 2 == 0 { name } else { "unknown" };
         let response = request(
@@ -61,18 +69,19 @@ async fn first_admin_is_atomic_and_logins_are_limited() {
             .unwrap()
             .is_empty());
     }
-    assert_eq!(
-        request(
-            &app,
-            "login",
-            true,
-            "",
-            json!({"username":name,"password":"secret"})
-        )
-        .await
-        .status(),
-        429
-    );
+    let credentials = json!({"username":name,"password":"secret"});
+    for (peer, expected) in [
+        (client([127, 0, 0, 1], 1001), StatusCode::TOO_MANY_REQUESTS),
+        (client([127, 0, 0, 2], 1001), StatusCode::NO_CONTENT),
+        (app, StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        assert_eq!(
+            request(&peer, "login", true, "", credentials.clone())
+                .await
+                .status(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
@@ -81,7 +90,8 @@ async fn session_lifecycle_across_server_restart() {
     let url = format!("sqlite://{}", dir.path().join("auth.db").display());
     let pool = labpilot_database::open(&url).await.unwrap();
     init_admin(&pool, "admin", "secret".into()).await.unwrap();
-    let app = routes(pool.clone(), false);
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
     let credentials = json!({"username":"admin","password":"secret"});
     assert_eq!(
         request(&app, "login", false, "", credentials.clone())
@@ -102,7 +112,8 @@ async fn session_lifecycle_across_server_restart() {
     pool.close().await;
 
     let pool = labpilot_database::open(&url).await.unwrap();
-    let app = routes(pool.clone(), true);
+    let app =
+        routes(pool.clone(), true).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
     for cookie in ["", "labpilot_session=invalid"] {
         assert_eq!(
             request(&app, "me", false, cookie, json!(null))

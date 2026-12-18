@@ -89,7 +89,7 @@ bash .propr/cargo.sh run --locked -p labpilot-server -- init-admin beheerder
 
 Typ het wachtwoord bij de verborgen terminalprompt. De opdracht gebruikt Argon2id met een willekeurige salt en weigert initialisatie zodra er een gebruiker bestaat.
 
-1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401. Per serverproces zijn er maximaal tien inlogpogingen per schuivende minuut voor alle gebruikers samen. Extra pogingen geven 429.
+1. Stuur JSON met de tekenreeksvelden `username` en `password` naar `POST /api/v1/auth/login`, met `Content-Type: application/json` en `X-LabPilot-CSRF: 1`. Bij succes ontvangt de client HTTP 204 en een sessiecookie. Ongeldige gegevens geven 401. Per serverproces zijn er maximaal tien inlogpogingen per schuivende minuut per IP-adres van de directe TCP-verbinding, ongeacht de gebruikersnaam. Clients achter dezelfde proxy of NAT delen deze limiet. Extra pogingen geven 429.
 2. Stuur de cookie mee met `GET /api/v1/auth/me` voor de interne `id` en `username`. Zonder geldige sessie volgt 401.
 3. Stuur de cookie en `X-LabPilot-CSRF: 1` mee met `POST /api/v1/auth/logout`. Bij HTTP 204 is de sessie ingetrokken en wist de client de cookie. De verplichte header op beide POST-routes voorkomt cross-origin formulierverzoeken. Sta op een reverse proxy geen cross-origin verzoeken met deze header toe.
 
