@@ -9,7 +9,8 @@
   let username = $state('');
   let password = $state('');
   let visible = $state(false);
-  let busy = $state(false);
+  let loggingIn = $state(false);
+  let loggingOut = $state(false);
   let message = $state('');
   let revision = 0;
   let verifying = false;
@@ -27,6 +28,7 @@
 
   async function verify(reason: 'refresh' | 'background' | 'login' = 'refresh') {
     if (reason === 'background' && verifying) return;
+    if (reason === 'refresh') result = undefined;
     verifying = true;
     const current = ++revision;
     const hadSession = !!user;
@@ -58,15 +60,15 @@
 
   async function login(event: SubmitEvent) {
     event.preventDefault();
-    if (busy) return;
-    busy = true;
+    if (loggingIn) return;
+    loggingIn = true;
     message = '';
     try {
       await client.login(username, password);
       password = username = '';
       visible = false;
       view = 'checking';
-      await verify('login');
+      void verify('login');
     } catch (error) {
       if (error instanceof HttpError && error.status === 401) {
         message = 'De gebruikersnaam of het wachtwoord is onjuist.';
@@ -74,15 +76,15 @@
         message = 'Te veel inlogpogingen. Wacht een minuut en probeer het opnieuw.';
       } else message = detail(error);
     } finally {
-      busy = false;
+      loggingIn = false;
     }
   }
 
   async function logout() {
-    if (busy) return;
+    if (loggingOut) return;
     ++revision;
     verifying = false;
-    busy = true;
+    loggingOut = true;
     message = '';
     try {
       await client.logout();
@@ -90,7 +92,7 @@
     } catch (error) {
       message = 'Uitloggen is mislukt. ' + detail(error);
     } finally {
-      busy = false;
+      loggingOut = false;
     }
   }
 
@@ -103,7 +105,7 @@
   onMount(() => {
     void verify();
     function recheck() {
-      if (view === 'status' && !busy && !document.hidden) void verify('background');
+      if (view === 'status' && !loggingOut && !document.hidden) void verify('background');
     }
     const timer = setInterval(recheck, 30000);
     document.addEventListener('visibilitychange', recheck);
@@ -142,14 +144,14 @@
           <button type="button" class="secondary" aria-controls="password" aria-label={visible ? 'Wachtwoord verbergen' : 'Wachtwoord tonen'} onclick={() => visible = !visible}>{visible ? 'Verbergen' : 'Tonen'}</button>
         </div>
         {#if message}<p role="alert">{message}</p>{/if}
-        <button type="submit" disabled={busy}>{busy ? 'Bezig met inloggen…' : 'Inloggen'}</button>
+        <button type="submit" disabled={loggingIn}>{loggingIn ? 'Bezig met inloggen…' : 'Inloggen'}</button>
       </form>
     </section>
   {:else if user}
   <section aria-labelledby="status">
     <div class="account">
       <div><strong>{user.username}</strong><br/>Rol · {user.role}</div>
-      <button class="secondary" onclick={logout} disabled={busy}>{busy ? 'Bezig met uitloggen…' : 'Uitloggen'}</button>
+      <button class="secondary" onclick={logout} disabled={loggingOut}>{loggingOut ? 'Bezig met uitloggen…' : 'Uitloggen'}</button>
     </div>
     {#if message}<p role="alert">{message}</p>{/if}
     <h2 id="status">Serverstatus</h2>
@@ -169,7 +171,7 @@
         <p>Serverversie ophalen mislukt. {result.versionError}</p>
       {/if}
     </div>
-    <button onclick={() => verify()} disabled={!result || busy}>
+    <button onclick={() => verify()} disabled={!result || loggingOut}>
       <span aria-hidden="true">↻</span>
       {result?.connected && result.version ? 'Status vernieuwen' : 'Opnieuw proberen'}
     </button>

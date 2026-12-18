@@ -22,6 +22,9 @@ test('achtergrondcontroles behouden een lopende statusvernieuwing', async ({ pag
   await page.clock.fastForward(29000);
   await page.getByRole('button', { name: 'Status vernieuwen' }).click();
   await expect.poll(() => checks).toBe(2);
+  const refresh = page.getByRole('button', { name: 'Opnieuw proberen' });
+  await expect(refresh).toBeDisabled();
+  await refresh.click({ force: true });
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await page.clock.fastForward(1000);
   pending.resolve(undefined);
@@ -62,4 +65,37 @@ test('uitloggen tijdens het ophalen van de versie houdt de status verborgen', as
   await (await finished).finished();
   await expect(page.getByRole('heading', { name: 'Inloggen' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Serverstatus' })).toHaveCount(0);
+});
+
+test('na inloggen kan uitloggen al tijdens de statuscontrole', async ({ page }) => {
+  await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:00:01Z'));
+  const version = Promise.withResolvers();
+  const logout = Promise.withResolvers();
+  await page.route('**/api/v1/auth/me', route =>
+    route.fulfill({ json: { username: 'demo', role: 'viewer' } }));
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ status: 401 }), { times: 1 });
+  await page.route('**/api/v1/auth/login', route => route.fulfill({ status: 204 }));
+  await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/api/v1/version', async route => {
+    await version.promise;
+    await route.fulfill({ json: { version: '1' } });
+  });
+  await page.route('**/api/v1/auth/logout', async route => {
+    await logout.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto('/');
+  await page.getByLabel('Gebruikersnaam').fill('demo');
+  await page.getByLabel('Wachtwoord', { exact: true }).fill('test');
+  const requested = page.waitForRequest('**/api/v1/version');
+  await page.getByRole('button', { name: 'Inloggen' }).click();
+  await requested;
+  await page.getByRole('button', { name: 'Uitloggen', exact: true }).click();
+  const finished = page.waitForResponse('**/api/v1/version');
+  version.resolve(undefined);
+  await (await finished).finished();
+  await expect(page.getByRole('button', { name: 'Bezig met uitloggen…' })).toBeDisabled();
+  logout.resolve(undefined);
+  await expect(page.getByRole('heading', { name: 'Inloggen' })).toBeVisible();
 });
