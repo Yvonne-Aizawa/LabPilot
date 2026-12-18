@@ -80,7 +80,20 @@ npm run dev
 
 Open het lokale adres dat Vite toont (standaard `http://localhost:5173`). De browser vraagt `/health` en `/api/v1/version` op via dezelfde origin. De ontwikkelproxy stuurt deze verzoeken naar `http://127.0.0.1:8080`. Gebruik bijvoorbeeld `LABPILOT_BACKEND_URL=http://127.0.0.1:9000 npm run dev` als de backend op poort 9000 draait.
 
-Voer vanuit `frontend/` de controles uit met `npm run check`, `npm test` en `npm run build`. De build heeft geen draaiende backend nodig. Serveer in productie de bestanden uit `frontend/build/` en laat de reverse proxy op dezelfde origin exact `/health` en alle paden onder `/api/` met behoud van pad en origin doorsturen naar de Rust-server.
+Installeer voor de browsertests vanuit `frontend/` de Chromium-headless-shell die bij het lockbestand hoort en voer de vier frontendcontroles uit:
+
+```bash
+npm ci --engine-strict
+npx --no-install playwright install --with-deps --only-shell chromium
+npm run check
+npm test
+npm run test:browser
+npm run build
+```
+
+Op Linux vereist installatie van systeembibliotheken beheerdersrechten. Playwright start zelf Vite op poort 4173. De tests simuleren de API en gebruiken fictieve inloggegevens. GitHub Actions bewaart het HTML-rapport en de foutcontext zeven dagen wanneer de suite faalt.
+
+De build heeft geen draaiende backend nodig. Serveer in productie de bestanden uit `frontend/build/` en laat de reverse proxy op dezelfde origin exact `/health` en alle paden onder `/api/` met behoud van pad en origin doorsturen naar de Rust-server.
 
 ## SQLite en migraties
 
@@ -146,7 +159,9 @@ Rolwijzigingen gelden vanaf het volgende verzoek. Deactivering en beide wachtwoo
 
 ## Testen in ProPR
 
-Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Gebruik in niet-interactieve agent-shells `bash .propr/cargo.sh` in plaats van `cargo` om de juiste toolchain te gebruiken. De wrapper werkt ook wanneer Cargo niet op het overgeërfde PATH staat. Na afloop controleert ProPR de definitieve werkbestanden. Naast de vier Rust-controles voor opmaak, compilatie, Clippy en tests voert ProPR bij elke taak in `frontend/` achtereenvolgens `npm ci --engine-strict`, `npm run check`, `npm test` en `npm run build` uit. De installatie gebruikt `package-lock.json` en stopt als de Node.js-versie van de taakomgeving niet voldoet aan de eisen in `package.json`.
+Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Gebruik in niet-interactieve agent-shells `bash .propr/cargo.sh` in plaats van `cargo` om de juiste toolchain te gebruiken. De wrapper werkt ook wanneer Cargo niet op het overgeërfde PATH staat. Na afloop controleert ProPR de definitieve werkbestanden. Naast de vier Rust-controles voor opmaak, compilatie, Clippy en tests voert ProPR bij elke taak in `frontend/` achtereenvolgens `npm ci --engine-strict`, `npm run check`, `npm test`, `npm run test:browser` en `npm run build` uit. De installatie gebruikt `package-lock.json` en stopt als de Node.js-versie van de taakomgeving niet voldoet aan de eisen in `package.json`.
+
+De hook `.propr/setup-browser.sh` controleert of Chromium start. Op de Debian-agent downloadt de hook zo nodig de runtimebibliotheken via APT en pakt ze zonder rootrechten uit in `frontend/.propr-chromium/`.
 
 ProPR leest `.propr/workflow.yml` van de basisbranch. Controleer bij de eerste frontendtaak na de merge de toolchain in het hooklog en de afzonderlijke Rust- en frontendstappen in het taakoverzicht.
 

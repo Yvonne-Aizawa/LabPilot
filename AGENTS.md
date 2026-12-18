@@ -26,3 +26,7 @@ Controleer bij elke taak welke punten in `ROADMAP.md` door de wijziging worden g
 - Rondt de PR een roadmaptaak volledig af? Vink die taak in dezelfde PR af met `[x]` zodra de implementatie en bijbehorende tests klaar zijn en de controles slagen. Zo komt het vinkje tegelijk met de implementatie en de tests op `main`.
 - Is een taak al afgerond maar staat die nog open? Verifieer op `main` dat de implementatie en tests zijn samengevoegd en werk het vinkje in deze PR bij.
 - Laat gedeeltelijk uitgevoerde of onvoldoende geteste taken open. Vermeld in de PR wat er nog ontbreekt. Als de checklist al klopt, laat `ROADMAP.md` ongewijzigd.
+
+## Frontendvalidatie
+
+Voer bij frontendwijzigingen vanuit `frontend/` achtereenvolgens `npm ci --engine-strict`, `npm run check`, `npm test`, `npm run test:browser` en `npm run build` uit. Een PR is pas gereed wanneer alle controles slagen. De ProPR-hook installeert Chromium via `.propr/setup-browser.sh`.

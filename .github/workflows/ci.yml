@@ -72,6 +72,25 @@ jobs:
         working-directory: frontend
         run: npm test
 
+      - name: Chromium en Linux-bibliotheken installeren
+        working-directory: frontend
+        run: npx --no-install playwright install --with-deps --only-shell chromium
+
+      - name: Playwright-browsertests uitvoeren
+        id: browser
+        working-directory: frontend
+        run: npm run test:browser
+
+      - name: Playwright-foutrapport bewaren
+        if: failure() && steps.browser.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-rapport
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/**/error-context.md
+          retention-days: 7
+
       - name: Frontend bouwen
         working-directory: frontend
         run: npm run build

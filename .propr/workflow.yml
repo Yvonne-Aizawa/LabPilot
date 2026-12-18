@@ -1,5 +1,5 @@
 hooks:
-  after_create: bash .propr/setup.sh
+  after_create: bash -c 'bash .propr/setup.sh && bash .propr/setup-browser.sh'
   timeout_ms: 600000
 
 validation:
@@ -10,4 +10,5 @@ validation:
   - bash -c 'cd frontend && npm ci --engine-strict'
   - bash -c 'cd frontend && npm run check'
   - bash -c 'cd frontend && npm test'
+  - bash -c 'cd frontend && npm run test:browser'
   - bash -c 'cd frontend && npm run build'
