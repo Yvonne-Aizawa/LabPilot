@@ -7,7 +7,7 @@ validation:
   - bash .propr/cargo.sh build --workspace --locked
   - bash .propr/cargo.sh clippy --workspace --all-targets --locked -- -D warnings
   - bash .propr/cargo.sh test --workspace --locked
-  - bash -c 'cd frontend && npm ci --engine-strict'
+  - bash .propr/setup-browser.sh
   - bash -c 'cd frontend && npm run check'
   - bash -c 'cd frontend && npm test'
   - bash -c 'cd frontend && npm run test:browser'
