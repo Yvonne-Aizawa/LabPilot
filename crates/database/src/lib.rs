@@ -1,3 +1,5 @@
+pub mod credentials;
+
 use sqlx::{
     migrate::Migrator,
     sqlite::{SqliteConnectOptions, SqliteJournalMode},
