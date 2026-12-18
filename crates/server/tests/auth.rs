@@ -397,3 +397,37 @@ async fn concurrent_admin_updates_leave_one_active_admin() {
     statuses.sort();
     assert_eq!(statuses, [200, 409]);
 }
+
+#[tokio::test]
+async fn login_accepts_escaped_credentials_after_separate_updates() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "old".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "old").await;
+    let username = format!("a{}", "\x01".repeat(2047));
+    let rename = json!({"username": username});
+    assert_eq!(
+        api(&app, "PATCH", "users/1", true, &admin, rename)
+            .await
+            .status(),
+        200
+    );
+    let password = "\x01".repeat(2048);
+    let change = json!({"current_password": "old", "new_password": password});
+    assert_eq!(
+        request(&app, "password", true, &admin, change)
+            .await
+            .status(),
+        204
+    );
+    let admin = login_cookie(&app, &username, &password).await;
+    let reset_password = "\x02".repeat(2048);
+    let reset = json!({"new_password": reset_password});
+    assert_eq!(
+        api(&app, "POST", "users/1/password", true, &admin, reset)
+            .await
+            .status(),
+        204
+    );
+    login_cookie(&app, &username, &reset_password).await;
+}

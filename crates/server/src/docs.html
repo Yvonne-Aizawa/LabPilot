@@ -32,6 +32,9 @@ try {
     title.textContent = 'GET ' + path;
     const summary = document.createElement('p');
     summary.textContent = get.summary || get.responses['200'].description;
+    card.append(title, summary);
+    routes.append(card);
+    if (path.includes('{')) continue;
     const button = document.createElement('button');
     button.textContent = 'Verzoek uitvoeren';
     const result = document.createElement('pre');
@@ -58,8 +61,7 @@ try {
         button.disabled = false;
       }
     };
-    card.append(title, summary, button, result);
-    routes.append(card);
+    card.append(button, result);
   }
 } catch {
   routes.textContent = 'De OpenAPI-specificatie kon niet worden geladen.';

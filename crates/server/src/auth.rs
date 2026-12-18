@@ -61,7 +61,11 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
             )
         };
     Router::new()
-        .route("/api/v1/auth/login", post(login))
+        // Both 2048-byte fields can expand sixfold when JSON escapes control characters.
+        .route(
+            "/api/v1/auth/login",
+            post(login).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/api/v1/auth/logout", post(logout))
         .route_layer(middleware::from_fn(csrf))
         .merge(protected(
