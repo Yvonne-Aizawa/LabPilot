@@ -25,14 +25,19 @@ Genereer de sleutel uitsluitend bij een nieuwe installatie. Typ het gekozen wach
 Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief service), OpenSSL, een C-compiler en Node.js volgens `frontend/package.json`. Bouw als gewone gebruiker.
 
 ```sh
-bash .propr/setup.sh
-bash .propr/cargo.sh build --release --locked -p labpilot-server
-(cd frontend && npm ci --engine-strict && npm run build)
-sudo install -m 0755 target/release/labpilot-server /usr/local/bin/labpilot-server
-sudo install -d -m 0755 /srv/labpilot
-sudo cp -R frontend/build/. /srv/labpilot/
-sudo chmod -R a+rX /srv/labpilot
+(
+  set -e
+  bash .propr/setup.sh
+  bash .propr/cargo.sh build --release --locked -p labpilot-server
+  (cd frontend && npm ci --engine-strict && npm run build)
+  sudo install -m 0755 target/release/labpilot-server /usr/local/bin/labpilot-server
+  sudo install -d -m 0755 /srv/labpilot
+  sudo cp -R frontend/build/. /srv/labpilot/
+  sudo chmod -R a+rX /srv/labpilot
+)
 ```
+
+Ga alleen verder als het volledige bouw- en installatieblok slaagt.
 
 Alleen op een host die uitsluitend LabPilot bedient, installeer je het hele bestand:
 
@@ -74,7 +79,14 @@ Ga pas verder als dit blok slaagt.
 
 ### Caddy-configuratie toepassen
 
-Gebruik na installatie en upgrade het geconfigureerde herlaadmechanisme van de host. Voor een unit met reload-ondersteuning gebruik je het volgende blok. Vereist de host een herstart, gebruik dan voor een actieve service `sudo systemctl restart caddy` op de plaats van de reload.
+Op een host die uitsluitend LabPilot bedient, schakelt het meegeleverde Caddyfile met `admin off` het beheereindpunt voor reload uit. Valideer na installatie en upgrade de configuratie en herstart Caddy. Dit start ook een inactieve service.
+
+```sh
+sudo caddy validate --config /etc/caddy/Caddyfile &&
+  sudo systemctl restart caddy
+```
+
+Gebruik op een gedeelde host het geconfigureerde herlaadmechanisme. Voor een unit met reload-ondersteuning gebruik je het volgende blok. Vereist de host een herstart, gebruik dan voor een actieve service `sudo systemctl restart caddy` op de plaats van de reload.
 
 ```sh
 sudo caddy validate --config /etc/caddy/Caddyfile &&
@@ -116,11 +128,11 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
    Elke poging vereist een nieuwe doelmap `data`. Mislukt de kopie, beschouw de gedeeltelijke back-up als onbruikbaar en kies voor de volgende poging een nieuwe privéback-upmap.
 
 2. Bewaar de bijbehorende 32-byte sleutel afzonderlijk op beveiligde opslag. Gebruik bij Compose `$LABPILOT_STATE/keys/master.key`, bij systemd `/etc/labpilot/master.key`. Noteer release, datum en welke sleutelkopie bij de database hoort. Beperk ook toegang tot de database-back-up omdat deze account- en sessiegegevens bevat.
-3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Vervang native de binary, frontendbestanden, unit en het LabPilot-siteblok als één release, herhaal beide configuratiecontroles en voer `sudo systemctl daemon-reload && sudo systemctl restart labpilot` uit. Pas daarna de proxyconfiguratie toe volgens ‘Caddy-configuratie toepassen’. De backend migreert vóór het openen van de poort. Controleer health, versie en inloggen met het bestaande account.
+3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Voer native het volledige bouw- en installatieblok onder ‘Native installatie met systemd’ uit. Vervang pas als dit slaagt de unit en het LabPilot-siteblok door de versies uit dezelfde release. Herhaal beide configuratiecontroles en voer `sudo systemctl daemon-reload && sudo systemctl restart labpilot` uit. Pas daarna de proxyconfiguratie toe volgens ‘Caddy-configuratie toepassen’. De backend migreert vóór het openen van de poort. Controleer health, versie en inloggen met het bestaande account.
 4. Stop bij herstel de Compose-services met `docker compose stop`. Stop bij native herstel op een gedeelde host alleen de backend met `sudo systemctl stop labpilot` en laat Caddy draaien. Op een host die uitsluitend LabPilot bedient, stop je beide services met `sudo systemctl stop labpilot caddy`. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up.
 
    - **Compose.** Voer vanuit de bronmap van die release met de oorspronkelijke projectnaam `docker compose up --build --force-recreate --wait` uit. Zo worden beide images opnieuw gebouwd en wordt de herstelde sleutel opnieuw aangekoppeld.
-   - **Native.** Houd de backend gestopt tijdens het herstel. Bouw de binary en frontend vanuit de bronmap van de genoteerde release met de bouwopdrachten onder ‘Native installatie met systemd’. Installeer de binary als `/usr/local/bin/labpilot-server`. Verplaats de bestaande webmap naar een reservepad en installeer de inhoud van `frontend/build/` in een nieuwe, leesbare `/srv/labpilot/`. Installeer `deploy/labpilot.service` in `/etc/systemd/system/`. Herstel uit dezelfde release het LabPilot-siteblok in de actieve Caddy-configuratie. Behoud op een gedeelde host de globale opties en andere sites.
+   - **Native.** Houd de backend gestopt tijdens het herstel. Gebruik vanuit de bronmap van de genoteerde release het volledige bouw- en installatieblok onder ‘Native installatie met systemd’. Voeg binnen de subshell direct na de frontendbouw en vóór de eerste installatieopdracht een opdracht toe om de bestaande webmap naar een vrij reservepad te verplaatsen. Zo installeer je de herstelde frontend in een lege map. Ga alleen verder als dit slaagt. Installeer `deploy/labpilot.service` in `/etc/systemd/system/`. Herstel uit dezelfde release het LabPilot-siteblok in de actieve Caddy-configuratie. Behoud op een gedeelde host de globale opties en andere sites.
 
      Voer daarna deze opdrachten achtereenvolgens uit. Ga na elke opdracht alleen verder als deze slaagt.
 

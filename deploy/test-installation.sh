@@ -75,3 +75,33 @@ test "$(cat "$log")" = 'systemctl reload caddy'
 export active_status=3
 sh "$tmp/proxy"
 test "$(cat "$log")" = 'systemctl start caddy'
+
+# The dedicated Caddyfile disables the admin endpoint used by reload.
+block 'sudo systemctl restart caddy' > "$tmp/dedicated"
+: > "$log"
+export validation=1
+if sh "$tmp/dedicated"; then exit 1; fi
+test ! -s "$log"
+export validation=0
+sh "$tmp/dedicated"
+test "$(cat "$log")" = 'systemctl restart caddy'
+
+# Reuse a release checkout containing old artifacts and fail each build in turn.
+block 'bash .propr/setup.sh' > "$tmp/build-install"
+mkdir -p "$tmp/checkout"/{.propr,target/release,frontend/build}
+cd "$tmp/checkout"
+touch target/release/labpilot-server frontend/build/index.html
+echo 'exit 0' > .propr/setup.sh
+echo 'exit "$rust_status"' > .propr/cargo.sh
+cat > "$tmp/bin/npm" <<'STUB'
+#!/bin/sh
+if [ "$1" = run ]; then exit "$frontend_status"; fi
+STUB
+chmod +x "$tmp/bin/npm"
+for build in rust frontend; do
+    export rust_status=0 frontend_status=0
+    if [[ $build == rust ]]; then rust_status=1; else frontend_status=1; fi
+    : > "$log"
+    if sh "$tmp/build-install"; then exit 1; fi
+    test ! -s "$log"
+done
