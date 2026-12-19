@@ -799,6 +799,7 @@ dependencies = [
  "labpilot-core",
  "labpilot-database",
  "labpilot-providers",
+ "libsqlite3-sys",
  "rand_core",
  "rpassword",
  "serde",

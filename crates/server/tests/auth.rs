@@ -643,7 +643,23 @@ async fn terminal_write_retries_without_repeating_provider_action() {
         .await
         .unwrap();
 
+    // Inject a single extended SQLite I/O error from inside the terminal audit insert.
+    static SYNC_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn fail_first_sync(
+        ctx: *mut libsqlite3_sys::sqlite3_context,
+        _: std::ffi::c_int,
+        _: *mut *mut libsqlite3_sys::sqlite3_value,
+    ) {
+        if SYNC_ATTEMPTS.fetch_add(1, Ordering::SeqCst) == 0 {
+            // SQLite supplies a valid context for the duration of this callback.
+            unsafe {
+                libsqlite3_sys::sqlite3_result_error_code(ctx, libsqlite3_sys::SQLITE_IOERR_FSYNC)
+            };
+        }
+    }
+
     enum Failure {
+        Io,
         Full,
         Locked,
         LockedThroughShutdown,
@@ -669,6 +685,7 @@ async fn terminal_write_retries_without_repeating_provider_action() {
             "failed",
             "unreachable",
         ),
+        (Io, Ok(ActionResult::Healthy), "succeeded", "healthy"),
         (Full, Ok(ActionResult::Healthy), "succeeded", "healthy"),
     ] {
         let id: i64 = sqlx::query_scalar(
@@ -696,7 +713,30 @@ async fn terminal_write_retries_without_repeating_provider_action() {
             result = &mut work => panic!("worker ended before provider execution: {result:?}"),
             () = provider.started.notified() => {}
         }
-        let lock = if matches!(failure, Full) {
+        let lock = if matches!(failure, Io) {
+            let mut conn = worker_pool.acquire().await.unwrap();
+            {
+                let mut handle = conn.lock_handle().await.unwrap();
+                // The handle lock excludes the SQLx worker during registration.
+                let rc = unsafe {
+                    libsqlite3_sys::sqlite3_create_function_v2(
+                        handle.as_raw_handle().as_ptr(),
+                        c"fail_first_sync".as_ptr(),
+                        0,
+                        libsqlite3_sys::SQLITE_UTF8,
+                        std::ptr::null_mut(),
+                        Some(fail_first_sync),
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+            }
+            sqlx::query("CREATE TEMP TRIGGER fail_sync AFTER INSERT ON job_audit BEGIN SELECT fail_first_sync(); END")
+                .execute(&mut *conn).await.unwrap();
+            None
+        } else if matches!(failure, Full) {
             // Force an audit insert to need more pages than the writer can allocate.
             sqlx::query("CREATE TABLE padding(data BLOB)")
                 .execute(&pool)
@@ -724,9 +764,11 @@ async fn terminal_write_retries_without_repeating_provider_action() {
             Some(lock)
         };
         provider.resume.notify_one();
-        assert!(timeout(Duration::from_millis(150), &mut work)
-            .await
-            .is_err());
+        if !matches!(failure, Io) {
+            assert!(timeout(Duration::from_millis(150), &mut work)
+                .await
+                .is_err());
+        }
         if matches!(failure, LockedThroughShutdown) {
             let worker = work.abort_handle();
             timeout(
@@ -745,13 +787,20 @@ async fn terminal_write_retries_without_repeating_provider_action() {
         } else {
             if let Some(lock) = lock {
                 lock.rollback().await.unwrap();
-            } else {
+            } else if matches!(failure, Full) {
                 sqlx::query("PRAGMA max_page_count=1073741823")
                     .execute(&worker_pool)
                     .await
                     .unwrap();
             }
             labpilot_server::jobs::finish_worker(work, Duration::from_secs(5)).await;
+        }
+        if matches!(failure, Io) {
+            assert_eq!(SYNC_ATTEMPTS.load(Ordering::SeqCst), 2);
+            sqlx::query("DROP TRIGGER temp.fail_sync")
+                .execute(&worker_pool)
+                .await
+                .unwrap();
         }
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         let saved: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=?")

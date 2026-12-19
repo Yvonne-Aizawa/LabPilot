@@ -151,7 +151,7 @@ fn transient_write_error(error: &sqlx::Error) -> bool {
             .code()
             .and_then(|code| code.parse::<i32>().ok())
             // The low byte of an extended SQLite code is its primary result code.
-            .is_some_and(|code| matches!(code & 0xff, 5 | 6 | 13)), // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_FULL
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6 | 10 | 13)), // SQLITE_BUSY, SQLITE_LOCKED, SQLITE_IOERR, SQLITE_FULL
         _ => false,
     }
 }
