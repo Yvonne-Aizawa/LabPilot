@@ -199,8 +199,11 @@ for (const width of [1280, 320]) {
     await expect(link).toHaveAttribute('aria-current', 'page');
     await link.press('Enter');
     await expect(page).toHaveURL(/\/$/);
+    // Dashboard targets the current URL. Wait for navigation to reset focus.
+    await expect(page.locator('body')).toBeFocused();
     const account = page.getByRole('button', { name: 'Account' });
     await account.press('Enter');
+    await expect(account).toBeFocused();
     await expect(page.getByText('demo', { exact: true })).toBeVisible();
     await expect(page.getByText('Rol · viewer')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
