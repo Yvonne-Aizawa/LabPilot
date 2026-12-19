@@ -599,3 +599,99 @@ async fn queue_authorization_execution_and_restart() {
     assert!(run_one(&pool, &provider).await.unwrap());
     assert!(!run_one(&pool, &provider).await.unwrap());
 }
+
+#[tokio::test]
+async fn terminal_write_retries_without_repeating_provider_action() {
+    use labpilot_core::{ActionResult, HostStatus, ManagementAction, Provider, ProviderError};
+    use sqlx::sqlite::SqliteConnectOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+    use tokio::time::timeout;
+
+    struct PausedProvider {
+        calls: AtomicUsize,
+        started: Notify,
+        resume: Notify,
+        outcome: Result<ActionResult, ProviderError>,
+    }
+
+    impl Provider for PausedProvider {
+        async fn status(&self) -> Result<HostStatus, ProviderError> {
+            unreachable!()
+        }
+
+        async fn execute(&self, _: ManagementAction) -> Result<ActionResult, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.resume.notified().await;
+            self.outcome
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let worker_pool = sqlx::SqlitePool::connect_with(
+        url.parse::<SqliteConnectOptions>()
+            .unwrap()
+            .busy_timeout(Duration::ZERO),
+    )
+    .await
+    .unwrap();
+
+    for (outcome, status, audit) in [
+        (Ok(ActionResult::Healthy), "succeeded", "healthy"),
+        (Err(ProviderError::ActionFailed), "failed", "action_failed"),
+        (Err(ProviderError::Unreachable), "failed", "unreachable"),
+    ] {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO jobs(requester_id, action) VALUES (1,'check_health') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let provider = PausedProvider {
+            calls: AtomicUsize::new(0),
+            started: Notify::new(),
+            resume: Notify::new(),
+            outcome,
+        };
+        let work = labpilot_server::jobs::run_one(&worker_pool, &provider);
+        tokio::pin!(work);
+        tokio::select! {
+            result = &mut work => panic!("worker ended before provider execution: {result:?}"),
+            () = provider.started.notified() => {}
+        }
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query("UPDATE jobs SET action=action WHERE id=?")
+            .bind(id)
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        provider.resume.notify_one();
+        assert!(timeout(Duration::from_millis(150), &mut work)
+            .await
+            .is_err());
+        lock.rollback().await.unwrap();
+        assert!(timeout(Duration::from_secs(5), work)
+            .await
+            .unwrap()
+            .unwrap());
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        let saved: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(saved, status);
+        let entries: Vec<String> =
+            sqlx::query_scalar("SELECT result FROM job_audit WHERE job_id=? ORDER BY id")
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(entries, ["queued", audit]);
+    }
+}

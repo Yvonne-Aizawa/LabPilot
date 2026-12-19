@@ -7,6 +7,7 @@ use axum::{
 use labpilot_core::{ActionResult, ManagementAction, Provider, ProviderError};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use std::time::Duration;
 use utoipa::ToSchema;
 
 #[derive(Deserialize, ToSchema)]
@@ -120,14 +121,37 @@ pub async fn run_one(pool: &SqlitePool, provider: &impl Provider) -> Result<bool
         Err(ProviderError::Unreachable) => ("failed", Some("unreachable")),
         Err(ProviderError::ActionFailed) => ("failed", Some("action_failed")),
     };
-    sqlx::query(
-        "UPDATE jobs SET status=?, error=?, finished_at=unixepoch()
-         WHERE id=? AND status='running'",
-    )
-    .bind(status)
-    .bind(error)
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(true)
+    let mut delay = Duration::from_millis(25);
+    loop {
+        let result = sqlx::query(
+            "UPDATE jobs SET status=?, error=?, finished_at=unixepoch()
+             WHERE id=? AND status='running'",
+        )
+        .bind(status)
+        .bind(error)
+        .bind(id)
+        .execute(pool)
+        .await;
+        match result {
+            Ok(write) if write.rows_affected() == 1 => return Ok(true),
+            Ok(_) => return Err(sqlx::Error::RowNotFound),
+            Err(err) if transient_write_error(&err) => {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(1));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn transient_write_error(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut => true,
+        sqlx::Error::Database(db) => db
+            .code()
+            .and_then(|code| code.parse::<i32>().ok())
+            // The low byte of an extended SQLite code is its primary result code.
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6)), // SQLITE_BUSY or SQLITE_LOCKED
+        _ => false,
+    }
 }
