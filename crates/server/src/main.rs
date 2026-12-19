@@ -94,7 +94,27 @@ async fn main() -> io::Result<()> {
             .expect("Ctrl+C-handler mislukt")
     };
 
+    labpilot_server::jobs::recover(&database)
+        .await
+        .map_err(io::Error::other)?;
     tracing::info!(address = %listener.local_addr()?, "Server gestart");
+    let (stop_worker, mut stopping) = tokio::sync::oneshot::channel();
+    let worker_pool = database.clone();
+    let worker = tokio::spawn(async move {
+        use labpilot_providers::{Scenario, SimulatedProvider};
+        let provider = SimulatedProvider::new(Scenario::Success);
+        while matches!(
+            stopping.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ) {
+            match labpilot_server::jobs::run_one(&worker_pool, &provider).await {
+                Ok(true) => continue,
+                Ok(false) => (),
+                Err(_) => tracing::warn!("Verwerken van de taakwachtrij mislukt"),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    });
     let cleanup_pool = database.clone();
     let cleanup = tokio::spawn(async move {
         loop {
@@ -114,6 +134,8 @@ async fn main() -> io::Result<()> {
         tracing::info!("Lopende verzoeken afronden");
     })
     .await?;
+    let _ = stop_worker.send(());
+    let _ = worker.await;
     cleanup.abort();
     database.close().await;
     tracing::info!("Server afgesloten");

@@ -493,3 +493,109 @@ async fn create_and_change_password_accept_two_maximally_escaped_fields() {
     );
     login_cookie(&app, &username, &new_password).await;
 }
+
+#[tokio::test]
+async fn queue_authorization_execution_and_restart() {
+    use labpilot_providers::{Scenario, SimulatedProvider};
+    use labpilot_server::jobs::{recover, run_one};
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    sqlx::query("INSERT INTO users(username,password_hash,role) SELECT 'worker', password_hash, 'operator' FROM users")
+        .execute(&pool).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let cookie = login_cookie(&app, "worker", "secret").await;
+    let action = json!({"action":"check_health"});
+    for (session, csrf, expected) in [("", true, 401), (&cookie, false, 403)] {
+        assert_eq!(
+            api(&app, "POST", "jobs", csrf, session, action.clone())
+                .await
+                .status(),
+            expected
+        );
+    }
+    for id in 1..=4 {
+        let response = api(&app, "POST", "jobs", true, &cookie, action.clone()).await;
+        assert_eq!(response.status(), 202);
+        let job: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(job["id"], id);
+        assert_eq!(job["status"], "queued");
+        if id == 1 {
+            let provider = SimulatedProvider::new(Scenario::Success);
+            let (a, b) = tokio::join!(run_one(&pool, &provider), run_one(&pool, &provider));
+            assert_ne!(a.unwrap(), b.unwrap());
+        }
+    }
+    assert!(
+        run_one(&pool, &SimulatedProvider::new(Scenario::ActionFailed))
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE jobs SET status='running',started_at=unixepoch() WHERE id=3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET role='viewer' WHERE id=2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(app);
+    pool.close().await;
+    let pool = labpilot_database::open(&url).await.unwrap();
+    recover(&pool).await.unwrap();
+    recover(&pool).await.unwrap();
+    let app = routes(pool.clone(), false);
+    assert_eq!(
+        api(&app, "POST", "jobs", true, &cookie, action)
+            .await
+            .status(),
+        403
+    );
+    for (id, status, error) in [
+        (1, "succeeded", None),
+        (2, "failed", Some("action_failed")),
+        (3, "failed", Some("interrupted")),
+        (4, "queued", None),
+    ] {
+        let path = format!("jobs/{id}");
+        assert_eq!(
+            api(&app, "GET", &path, false, "", json!(null))
+                .await
+                .status(),
+            401
+        );
+        let response = api(&app, "GET", &path, false, &cookie, json!(null)).await;
+        assert_eq!(response.status(), 200);
+        let job: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(job["status"], status);
+        assert_eq!(job["error"], json!(error));
+        assert_eq!(job["finished_at"].is_number(), status != "queued");
+    }
+    assert_eq!(
+        api(&app, "GET", "audit-log", false, "", json!(null))
+            .await
+            .status(),
+        401
+    );
+    let response = api(&app, "GET", "audit-log", false, &cookie, json!(null)).await;
+    assert_eq!(response.status(), 200);
+    let audit: Vec<serde_json::Value> =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(audit.len(), 7);
+    for entry in &audit {
+        assert_eq!(entry["requester_id"], 2);
+        assert_eq!(entry["action"], "check_health");
+    }
+    for (id, result) in [(1, "healthy"), (2, "action_failed"), (3, "interrupted")] {
+        assert!(audit
+            .iter()
+            .any(|entry| entry["job_id"] == id && entry["result"] == result));
+    }
+    let provider = SimulatedProvider::new(Scenario::Success);
+    assert!(run_one(&pool, &provider).await.unwrap());
+    assert!(!run_one(&pool, &provider).await.unwrap());
+}
