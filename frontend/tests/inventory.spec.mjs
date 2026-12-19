@@ -62,13 +62,61 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
   await expect(page.getByRole('alert')).toContainText('503');
   await page.getByRole('button', { name: 'Inventaris opnieuw laden' }).click();
   await page.getByRole('button', { name: 'Locatie toevoegen' }).click();
+  await page.getByLabel('Naam').fill('   ');
+  await page.getByRole('button', { name: 'Opslaan' }).click();
+  await expect(page.getByRole('alert')).toHaveText('Vul een geldige naam in.');
+  expect(locations).toHaveLength(0);
   await page.getByLabel('Naam').fill('Studio');
   await page.getByRole('button', { name: 'Opslaan' }).click();
   await page.getByRole('button', { name: 'Locatie wijzigen' }).click();
   await page.getByLabel('Naam').fill('Kelder');
   await page.getByRole('button', { name: 'Opslaan' }).click();
   await expect(page.getByRole('heading', { name: 'Kelder' })).toBeVisible();
+  await page.route('**/api/v1/locations/4', route => route.fulfill({ status: 409 }), { times: 1 });
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
+  await expect(page.getByRole('alert')).toContainText('apparaten op deze locatie');
+  await page.getByRole('button', { name: 'Inventaris vernieuwen' }).click();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
   await expect(page.getByText('Nog geen inventaris beschikbaar')).toBeVisible();
 });
+
+for (const editing of [false, true]) {
+  test('verdwenen bestemming bij apparaat ' + (editing ? 'wijzigen' : 'toevoegen'), async ({ page }) => {
+    const original = { id: 1, name: 'Studio', labels: '', notes: '' };
+    const destination = { ...original, id: 2, name: 'Kelder' };
+    let locations = [original, destination];
+    const device = { ...original, name: 'Archiefserver', location_id: 1, hostname: 'archief.lab', ip: '' };
+    let devices = editing ? [device] : [];
+    await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.route('**/api/v1/locations', route => route.fulfill({ json: locations }));
+    await page.route('**/api/v1/devices', route => route.fulfill({ json: devices }));
+    const writePath = editing ? '**/api/v1/devices/1' : '**/api/v1/devices';
+    await page.goto('/');
+    await page.getByRole('button', { name: editing ? 'Apparaat wijzigen' : 'Apparaat toevoegen' }).click();
+    await page.getByLabel('Naam', { exact: true }).fill('Archiefserver');
+    await page.getByLabel('Hostnaam').fill('archief.lab');
+    await page.getByLabel('Notities').fill('Rack 2');
+    const selector = page.getByRole('combobox');
+    await selector.selectOption({ label: 'Kelder' });
+    locations = [original];
+    await page.route(writePath, route => route.fulfill({ status: 409 }), { times: 1 });
+    const save = page.getByRole('button', { name: 'Opslaan' });
+    await save.click();
+    await expect(page.getByRole('alert')).toContainText('De gekozen locatie bestaat niet meer');
+    await expect(save).toBeDisabled();
+    await page.getByRole('button', { name: 'Locaties vernieuwen' }).click();
+    await expect(selector.getByRole('option', { name: 'Kelder' })).toHaveCount(0);
+    await selector.selectOption({ label: 'Studio' });
+    await page.route(writePath, route => {
+      devices = [{ ...route.request().postDataJSON(), id: 1 }];
+      return route.fulfill({ json: devices[0] });
+    }, { times: 1 });
+    await save.click();
+    await expect(page.getByRole('article').getByText('Rack 2')).toBeVisible();
+    expect(devices[0]).toMatchObject({ name: 'Archiefserver', hostname: 'archief.lab', notes: 'Rack 2', location_id: 1 });
+  });
+}

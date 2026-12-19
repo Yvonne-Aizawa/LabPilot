@@ -9,6 +9,7 @@
   let loaded = $state(false);
   let busy = $state(false);
   let error = $state('');
+  let refreshNeeded = $state(false);
   let form = $state<Collection>();
   let id = $state<number>();
   let name = $state(''), labels = $state(''), notes = $state('');
@@ -16,8 +17,6 @@
   let nameField = $state<HTMLInputElement>();
 
   function report(e: unknown) {
-    if (e instanceof HttpError && e.status === 409) return 'Controleer de locatie. Verplaats of verwijder eerst de gekoppelde apparaten.';
-    if (e instanceof HttpError && e.status === 422) return 'Controleer de velden. Gebruik een geldige hostnaam of een geldig IP-adres.';
     return e instanceof Error ? e.message : 'Probeer het opnieuw.';
   }
 
@@ -27,6 +26,11 @@
     error = '';
     try {
       [locations, devices] = await Promise.all([client.locations(), client.devices()]);
+      if (form === 'devices' && !locations.some(loc => loc.id === location_id)) {
+        location_id = undefined;
+        error = locations.length ? 'Kies een andere locatie.' : 'Er zijn geen locaties beschikbaar.';
+      }
+      refreshNeeded = form === 'devices' && !locations.length;
       loaded = true;
     } catch (e) { error = report(e); }
     finally { loading = false; }
@@ -34,6 +38,7 @@
   onMount(() => { void load(); });
 
   async function edit(kind: Collection, row?: Location | Device) {
+    refreshNeeded = false;
     form = kind;
     id = row?.id;
     name = row?.name ?? '';
@@ -51,6 +56,11 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!form || busy) return;
+    if (!name.trim() || name.includes('\0')) {
+      error = 'Vul een geldige naam in.';
+      nameField?.focus();
+      return;
+    }
     if (form === 'devices' && !hostname.trim() && !ip.trim()) {
       error = 'Vul een hostnaam of IP-adres in.';
       return;
@@ -61,8 +71,15 @@
       await client.mutate(form, id, form === 'locations' ? fields : { ...fields, hostname: hostname.trim(), ip: ip.trim(), location_id: location_id! });
       form = undefined;
       await load();
-    } catch (e) { error = report(e); }
-    finally { busy = false; }
+    } catch (e) {
+      if (form === 'devices' && e instanceof HttpError && e.status === 409) {
+        location_id = undefined;
+        error = 'De gekozen locatie bestaat niet meer. Vernieuw de locaties en kies een andere locatie.';
+        refreshNeeded = true;
+      } else if (e instanceof HttpError && e.status === 422) {
+        error = form === 'devices' ? 'Controleer de hostnaam en het IP-adres.' : 'Controleer de naam, labels en notities.';
+      } else { error = report(e); }
+    } finally { busy = false; }
   }
 
   async function remove(kind: Collection, row: Location) {
@@ -71,8 +88,12 @@
     try {
       await client.mutate(kind, row.id);
       await load();
-    } catch (e) { error = report(e); }
-    finally { busy = false; }
+    } catch (e) {
+      if (kind === 'locations' && e instanceof HttpError && e.status === 409) {
+        error = 'Verplaats of verwijder eerst de apparaten op deze locatie.';
+        refreshNeeded = true;
+      } else { error = report(e); }
+    } finally { busy = false; }
   }
 </script>
 
@@ -85,17 +106,19 @@
     <fieldset disabled={busy}>
       <label>Naam<input bind:this={nameField} bind:value={name} maxlength="120" required /></label>
       {#if form === 'devices'}
-        <label>Locatie<select bind:value={location_id} required>{#each locations as loc (loc.id)}<option value={loc.id}>{loc.name}</option>{/each}</select></label>
+        <label>Locatie<select bind:value={location_id} required><option value={undefined} disabled>Kies een locatie</option>{#each locations as loc (loc.id)}<option value={loc.id}>{loc.name}</option>{/each}</select></label>
+        {#if refreshNeeded}<button type="button" onclick={load}>Locaties vernieuwen</button>{/if}
         <p>Vul een hostnaam, een IP-adres of beide in.</p>
         <label>Hostnaam<input bind:value={hostname} maxlength="254" /></label>
         <label>IP-adres<input bind:value={ip} maxlength="45" /></label>
       {/if}
       <label>Labels (kommagescheiden)<input bind:value={labels} maxlength="500" /></label>
       <label>Notities<textarea bind:value={notes} maxlength="2000"></textarea></label>
-      <div class="actions"><button class="primary">Opslaan</button><button type="button" onclick={() => { form = undefined; error = ''; }}>Annuleren</button></div>
+      <div class="actions"><button class="primary" disabled={form === 'devices' && (refreshNeeded || !location_id)}>Opslaan</button><button type="button" onclick={() => { form = undefined; refreshNeeded = false; error = ''; }}>Annuleren</button></div>
     </fieldset>
   </form>
 {:else}
+  {#if refreshNeeded}<button disabled={busy} onclick={load}>Inventaris vernieuwen</button>{/if}
   {#if admin}
     <div class="actions"><button class="primary" disabled={busy} onclick={() => edit('locations')}>Locatie toevoegen</button>
       {#if locations.length}<button disabled={busy} onclick={() => edit('devices')}>Apparaat toevoegen</button>{/if}

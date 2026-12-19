@@ -521,6 +521,21 @@ async fn inventory_crud_and_permissions() {
             status
         );
     }
+    for name in ["\0", "Lab\0West"] {
+        for (method, path, mut input) in [
+            ("POST", "locations", location.clone()),
+            ("PUT", "locations/1", location.clone()),
+            ("POST", "devices", device.clone()),
+            ("PUT", "devices/1", device.clone()),
+        ] {
+            input["name"] = json!(name);
+            assert_eq!(
+                api(&app, method, path, true, &admin, input).await.status(),
+                422,
+                "{method} {path}"
+            );
+        }
+    }
     let response = api(&app, "GET", "devices/1", false, &admin, json!(null)).await;
     let stored: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
