@@ -306,14 +306,30 @@ for (const kind of ['locations', 'devices']) {
     await page.getByLabel('Naam', { exact: true }).fill('Archief');
     if (device) await page.getByLabel('Hostnaam').fill('archief.lab');
     const save = page.getByRole('button', { name: 'Opslaan' });
+    await page.getByLabel('Labels (kommagescheiden)').fill('opslag');
+    await page.getByLabel('Notities').fill('Tweede verdieping');
+    if (device) await page.getByLabel('IP-adres').fill('192.0.2.9');
+    const nextPost = () => page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/' + kind));
     await page.route('**/api/v1/' + kind, route => route.fulfill({ status: 409, body: 'request_id_conflict' }), { times: 1 });
-    await save.click();
+    const [rejected] = await Promise.all([nextPost(), save.click()]);
     await expect(page.getByRole('alert')).toContainText('aanvraagsleutel');
-    await page.getByRole('button', { name: item + ' toevoegen' }).click();
-    await page.getByLabel('Naam', { exact: true }).fill('Archief');
-    if (device) await page.getByLabel('Hostnaam').fill('archief.lab');
-    await save.click();
+    await expect(page.getByLabel('Naam', { exact: true })).toHaveValue('Archief');
+    await expect(page.getByLabel('Labels (kommagescheiden)')).toHaveValue('opslag');
+    await expect(page.getByLabel('Notities')).toHaveValue('Tweede verdieping');
+    if (device) {
+      await expect(page.getByLabel('Hostnaam')).toHaveValue('archief.lab');
+      await expect(page.getByLabel('IP-adres')).toHaveValue('192.0.2.9');
+      await expect(page.getByRole('combobox', { name: 'Locatie' })).toHaveValue('1');
+    }
+    const [confirmed] = await Promise.all([nextPost(), save.click()]);
+    const freshKey = confirmed.postDataJSON().request_id;
+    expect(freshKey).toMatch(/^[a-f0-9]{32}$/);
+    expect(freshKey).not.toBe(rejected.postDataJSON().request_id);
+    expect(confirmed.postDataJSON()).toEqual({ ...rejected.postDataJSON(), request_id: freshKey });
     await expect(page.getByLabel('Naam', { exact: true })).toBeDisabled();
+    await page.clock.setFixedTime(new Date(Date.now() + 25 * 60 * 60 * 1000));
+    await save.click();
+    await expect(page.getByRole('alert')).toContainText('termijn');
     await page.route('**/api/v1/' + kind, route => route.fulfill({ status: 503 }), { times: 1 });
     await page.getByRole('button', { name: 'Annuleren' }).click();
     const reload = page.getByRole('button', { name: 'Inventaris opnieuw laden' });

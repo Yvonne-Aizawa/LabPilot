@@ -17,6 +17,7 @@
   let hostname = $state(''), ip = $state(''), location_id = $state<number>();
   let baseline = $state<Location | Device>();
   let requestId: string | undefined;
+  let retryUntil = 0;
   let reviewing = $state(false);
   let uncertain = $state(false);
   let stale = $state(false);
@@ -79,13 +80,17 @@
   }
   onMount(() => { void load(); });
 
+  function newRequestId() {
+    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
   async function edit(kind: Collection, row?: Location | Device) {
     reviewing = false;
     uncertain = false;
     form = kind;
     id = row?.id;
     baseline = row;
-    requestId = row ? undefined : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+    requestId = row ? undefined : newRequestId();
     name = row?.name ?? '';
     labels = row?.labels ?? '';
     notes = row?.notes ?? '';
@@ -128,6 +133,11 @@
       error = 'Vul een hostnaam of IP-adres in.';
       return;
     }
+    if (uncertain && Date.now() >= retryUntil) {
+      error = 'De termijn voor opnieuw proberen is verstreken. Annuleer en controleer de inventaris voordat je opnieuw aanmaakt.';
+      return;
+    }
+    if (!uncertain) retryUntil = Date.now() + 24 * 60 * 60 * 1000;
     const fields = { revision: baseline?.revision, request_id: requestId, name: name.trim(), labels, notes };
     busy = true;
     try {
@@ -138,12 +148,14 @@
       if (form && id !== undefined && e instanceof HttpError && e.status === 404) {
         missingItem = true;
         error = missingMessage(form) + ' Annuleer om de inventaris opnieuw te laden.';
-      } else if (id === undefined && e instanceof HttpError && (e.status === 410 || e.code === 'request_id_conflict')) {
+      } else if (id === undefined && e instanceof HttpError && e.status === 409 && e.code === 'request_id_conflict') {
+        requestId = newRequestId();
+        uncertain = false;
+        error = 'Deze aanvraagsleutel is al gebruikt voor andere gegevens. Klik op Opslaan om dit concept met een nieuwe sleutel aan te maken.';
+      } else if (id === undefined && e instanceof HttpError && e.status === 410) {
         form = undefined;
         await load();
-        if (loaded) error = e.status === 410
-          ? 'Het eerder aangemaakte record is verwijderd.'
-          : 'Deze aanvraagsleutel is al gebruikt voor andere gegevens. Start een nieuwe aanmaak.';
+        if (loaded) error = 'Het eerder aangemaakte record is verwijderd.';
       } else if (baseline && e instanceof HttpError && e.status === 412) {
         stale = true;
         error = 'Een andere beheerder heeft dit record gewijzigd. Vernieuw de gegevens om je concept te vergelijken.';

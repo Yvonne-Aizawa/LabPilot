@@ -7,6 +7,7 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 pub(crate) fn reads() -> Router<Auth> {
@@ -44,17 +45,14 @@ fn db_error(error: sqlx::Error) -> StatusCode {
 
 async fn create_once<'q, T>(
     pool: &sqlx::SqlitePool,
-    collection: &str,
+    collection: &'static str,
     key: Option<&str>,
-    matches_request: impl FnOnce(&T) -> bool,
+    fields: impl Serialize,
+    record_id: impl FnOnce(&T) -> i64,
     insert: sqlx::query::QueryAs<'q, sqlx::Sqlite, T, sqlx::sqlite::SqliteArguments<'q>>,
 ) -> Result<(StatusCode, Json<T>), ErrorResponse>
 where
-    T: Serialize
-        + serde::de::DeserializeOwned
-        + Send
-        + Unpin
-        + for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+    T: Serialize + Send + Unpin + for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
 {
     let Some(key) = key else {
         return Ok((
@@ -66,26 +64,33 @@ where
         return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
-    let receipt: Option<String> = sqlx::query_scalar(
-        "SELECT response FROM inventory_create_receipts WHERE collection=? AND request_id=?",
+    sqlx::query("DELETE FROM inventory_create_receipts WHERE expires_at <= unixepoch()")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    let fingerprint = Sha256::digest(serde_json::to_vec(&fields).map_err(|_| INTERNAL)?).to_vec();
+    let receipt: Option<(i64, Vec<u8>)> = sqlx::query_as(
+        "SELECT record_id, fingerprint FROM inventory_create_receipts WHERE collection=? AND request_id=?",
     )
     .bind(collection)
     .bind(key)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db_error)?;
-    let row = if let Some(response) = receipt {
-        let original = serde_json::from_str::<Option<T>>(&response)
-            .map_err(|_| INTERNAL)?
-            .ok_or(StatusCode::GONE)?;
-        if !matches_request(&original) {
+    let row = if let Some((id, original)) = receipt {
+        if fingerprint != original {
             return Err((StatusCode::CONFLICT, "request_id_conflict").into());
         }
-        original
+        sqlx::query_as(&format!("SELECT * FROM {collection} WHERE id=?"))
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?
+            .ok_or(StatusCode::GONE)?
     } else {
         let row = insert.fetch_one(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO inventory_create_receipts (collection, request_id, response) VALUES (?, ?, ?)")
-            .bind(collection).bind(key).bind(serde_json::to_string(&row).map_err(|_| INTERNAL)?)
+        sqlx::query("INSERT INTO inventory_create_receipts (collection, request_id, record_id, fingerprint) VALUES (?, ?, ?, ?)")
+            .bind(collection).bind(key).bind(record_id(&row)).bind(fingerprint)
             .execute(&mut *tx).await.map_err(db_error)?;
         row
     };
@@ -123,7 +128,7 @@ macro_rules! inventory_inputs {
         pub(crate) struct $create {
             #[serde(rename = "revision")]
             _revision: Option<i64>,
-            /// Stabiele sleutel voor herhaalde aanmaakverzoeken.
+            /// Gedurende 24 uur na aanmaak geeft dezelfde sleutel bij dezelfde invoer het actuele record terug. Daarna kan de sleutel een nieuw record aanmaken.
             request_id: Option<String>,
             $($fields)*
         }
@@ -228,9 +233,8 @@ pub(crate) async fn create_location(
         &state.pool,
         "locations",
         input.request_id.as_deref(),
-        |row: &Location| {
-            row.name == input.name.trim() && row.labels == input.labels && row.notes == input.notes
-        },
+        (input.name.trim(), &input.labels, &input.notes),
+        |row: &Location| row.id,
         sqlx::query_as("INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *")
             .bind(input.name.trim())
             .bind(&input.labels)
@@ -458,14 +462,15 @@ pub(crate) async fn create_device(
         &state.pool,
         "devices",
         input.request_id.as_deref(),
-        |row: &Device| {
-            row.name == input.name.trim()
-                && row.labels == input.labels
-                && row.notes == input.notes
-                && row.location_id == input.location_id
-                && row.hostname == input.hostname
-                && row.ip == input.ip
-        },
+        (
+            input.name.trim(),
+            &input.labels,
+            &input.notes,
+            input.location_id,
+            &input.hostname,
+            &input.ip,
+        ),
+        |row: &Device| row.id,
         sqlx::query_as(
             "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING *",

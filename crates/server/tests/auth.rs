@@ -618,10 +618,11 @@ async fn inventory_crud_and_permissions() {
 }
 
 #[tokio::test]
-async fn inventory_retries_replay_creation_and_reject_stale_edits() {
+async fn inventory_retries_reconcile_within_window_and_reject_stale_edits() {
     let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
     init_admin(&pool, "admin", "secret".into()).await.unwrap();
-    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
     let admin = login_cookie(&app, "admin", "secret").await;
     for (collection, create) in [
         ("locations", json!({"request_id":"draft","name":"Lab"})),
@@ -715,9 +716,10 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
         assert_eq!(row["name"], winner["name"]);
         assert_eq!(row["location_id"], winner["location_id"]);
         assert_eq!(row["notes"], "");
+        let retry = to_bytes(post().await.into_body(), 2048).await.unwrap();
         assert_eq!(
-            to_bytes(post().await.into_body(), 2048).await.unwrap(),
-            receipt
+            serde_json::from_slice::<serde_json::Value>(&retry).unwrap(),
+            row
         );
     }
     assert_eq!(
@@ -733,7 +735,7 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
         .status(),
         204
     );
-    for (collection, mut create) in [
+    for (collection, create) in [
         (
             "devices",
             json!({"request_id":"draft","name":"NAS","location_id":1,"hostname":"nas.lab"}),
@@ -761,7 +763,8 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
             to_bytes(list().await.into_body(), 2048).await.unwrap(),
             before
         );
-        create["request_id"] = json!("fresh after deletion");
+        sqlx::query("UPDATE inventory_create_receipts SET expires_at=unixepoch() WHERE collection=? AND request_id='draft'")
+            .bind(collection).execute(&pool).await.unwrap();
         let created = api(&app, "POST", collection, true, &admin, create).await;
         assert_eq!(created.status(), 201);
         if collection == "devices" {
