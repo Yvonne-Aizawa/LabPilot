@@ -31,13 +31,17 @@ Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief ser
   bash .propr/cargo.sh build --release --locked -p labpilot-server
   (cd frontend && npm ci --engine-strict && npm run build)
   sudo install -m 0755 target/release/labpilot-server /usr/local/bin/labpilot-server
+  if [ -e /srv/labpilot ] || [ -L /srv/labpilot ]; then
+    reserve=$(sudo mktemp -d /srv/labpilot-vorige.XXXXXXXX)
+    sudo mv -T /srv/labpilot "$reserve/labpilot"
+  fi
   sudo install -d -m 0755 /srv/labpilot
   sudo cp -R frontend/build/. /srv/labpilot/
   sudo chmod -R a+rX /srv/labpilot
 )
 ```
 
-Ga alleen verder als het volledige bouw- en installatieblok slaagt.
+Ga alleen verder als het volledige bouw- en installatieblok slaagt. Bij vervanging staat de vorige webmap onder `/srv/labpilot-vorige.*/labpilot`. Na controle van de installatie kun je de bijbehorende reservemap opruimen.
 
 Alleen op een host die uitsluitend LabPilot bedient, installeer je het hele bestand:
 
@@ -132,7 +136,7 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
 4. Stop bij herstel de Compose-services met `docker compose stop`. Stop bij native herstel op een gedeelde host alleen de backend met `sudo systemctl stop labpilot` en laat Caddy draaien. Op een host die uitsluitend LabPilot bedient, stop je beide services met `sudo systemctl stop labpilot caddy`. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up.
 
    - **Compose.** Voer vanuit de bronmap van die release met de oorspronkelijke projectnaam `docker compose up --build --force-recreate --wait` uit. Zo worden beide images opnieuw gebouwd en wordt de herstelde sleutel opnieuw aangekoppeld.
-   - **Native.** Houd de backend gestopt tijdens het herstel. Gebruik vanuit de bronmap van de genoteerde release het volledige bouw- en installatieblok onder ‘Native installatie met systemd’. Voeg binnen de subshell direct na de frontendbouw en vóór de eerste installatieopdracht een opdracht toe om de bestaande webmap naar een vrij reservepad te verplaatsen. Zo installeer je de herstelde frontend in een lege map. Ga alleen verder als dit slaagt. Installeer `deploy/labpilot.service` in `/etc/systemd/system/`. Herstel uit dezelfde release het LabPilot-siteblok in de actieve Caddy-configuratie. Behoud op een gedeelde host de globale opties en andere sites.
+   - **Native.** Houd de backend gestopt tijdens het herstel. Gebruik vanuit de bronmap van de genoteerde release het volledige bouw- en installatieblok onder ‘Native installatie met systemd’. Ga alleen verder als dit blok slaagt. Installeer `deploy/labpilot.service` in `/etc/systemd/system/`. Herstel uit dezelfde release het LabPilot-siteblok in de actieve Caddy-configuratie. Behoud op een gedeelde host de globale opties en andere sites.
 
      Voer daarna deze opdrachten achtereenvolgens uit. Ga na elke opdracht alleen verder als deze slaagt.
 
@@ -148,6 +152,13 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
 5. Controleer de actieve backend- en frontendrelease volgens ‘Installatie controleren’. Controleer daarna health, inloggen en toegang tot bestaande providergegevens.
 
 ## Installatie controleren
+
+- Kies bij een native proefupgrade van A naar B een asset uit A die ontbreekt in B. Controleer vóór de upgrade dat de asset via Caddy bereikbaar is en bewaar de URL in `oude_url`. Voer na de upgrade vanuit de bronmap van B beide controles uit.
+
+  ```sh
+  diff -qr frontend/build /srv/labpilot
+  test "$(curl -sS -o /dev/null -w '%{http_code}' "$oude_url")" = 404
+  ```
 
 - Controleer bij een proefherstel van release A na een upgrade naar B dat de backend én de frontend weer bij A horen. Vergelijk voor beide containers de image-ID uit `docker inspect` met die van de image die voor de betreffende service uit A is gebouwd.
 - Voer bij dezelfde native herstelproef vanuit de bouwmap van A onderstaande controles uit. De eerste vergelijkt het draaiende proces met de gebouwde binary. De tweede vergelijkt de geïnstalleerde webmap met A, inclusief bestanden die alleen in B voorkomen. Vraag vervolgens via Caddy de startpagina en een daarin genoemd JavaScript-bestand op en vergelijk beide met A. Elke vergelijking moet slagen.

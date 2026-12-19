@@ -105,3 +105,17 @@ for build in rust frontend; do
     if sh "$tmp/build-install"; then exit 1; fi
     test ! -s "$log"
 done
+
+# Apply the documented block to two distinct frontend build trees.
+sed -e "s|/srv/labpilot|$tmp/labpilot|g" \
+    -e "s|/usr/local/bin/labpilot-server|$tmp/server|g" "$tmp/build-install" > "$tmp/local-install"
+printf '#!/bin/sh\nexec "$@"\n' > "$tmp/bin/sudo"
+export rust_status=0 frontend_status=0
+mkdir -p frontend/build/_app/immutable
+echo A > frontend/build/_app/immutable/old.js
+sh "$tmp/local-install"
+diff -qr frontend/build "$tmp/labpilot"
+mv frontend/build/_app/immutable/{old,new}.js
+echo B > frontend/build/index.html
+sh "$tmp/local-install"
+diff -qr frontend/build "$tmp/labpilot"
