@@ -10,6 +10,7 @@
   let busy = $state(false);
   let error = $state('');
   let refreshNeeded = $state(false);
+  let missingItem = $state(false);
   let form = $state<Collection>();
   let id = $state<number>();
   let name = $state(''), labels = $state(''), notes = $state('');
@@ -53,9 +54,23 @@
     nameField?.focus();
   }
 
+  function missingMessage(kind: Collection) {
+    return kind === 'locations' ? 'Deze locatie bestaat niet meer.' : 'Dit apparaat bestaat niet meer.';
+  }
+
+  async function cancel() {
+    form = undefined;
+    refreshNeeded = false;
+    error = '';
+    if (missingItem) {
+      missingItem = false;
+      await load();
+    }
+  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!form || busy) return;
+    if (!form || busy || missingItem) return;
     if (!name.trim() || name.includes('\0')) {
       error = 'Vul een geldige naam in.';
       nameField?.focus();
@@ -72,7 +87,10 @@
       form = undefined;
       await load();
     } catch (e) {
-      if (form === 'devices' && e instanceof HttpError && e.status === 409) {
+      if (form && id !== undefined && e instanceof HttpError && e.status === 404) {
+        missingItem = true;
+        error = missingMessage(form) + ' Annuleer om de inventaris opnieuw te laden.';
+      } else if (form === 'devices' && e instanceof HttpError && e.status === 409) {
         location_id = undefined;
         error = 'De gekozen locatie bestaat niet meer. Vernieuw de locaties en kies een andere locatie.';
         refreshNeeded = true;
@@ -89,7 +107,10 @@
       await client.mutate(kind, row.id);
       await load();
     } catch (e) {
-      if (kind === 'locations' && e instanceof HttpError && e.status === 409) {
+      if (e instanceof HttpError && e.status === 404) {
+        loaded = false;
+        error = missingMessage(kind);
+      } else if (kind === 'locations' && e instanceof HttpError && e.status === 409) {
         error = 'Verplaats of verwijder eerst de apparaten op deze locatie.';
         refreshNeeded = true;
       } else { error = report(e); }
@@ -114,7 +135,7 @@
       {/if}
       <label>Labels (kommagescheiden)<input bind:value={labels} maxlength="500" /></label>
       <label>Notities<textarea bind:value={notes} maxlength="2000"></textarea></label>
-      <div class="actions"><button class="primary" disabled={form === 'devices' && (refreshNeeded || !location_id)}>Opslaan</button><button type="button" onclick={() => { form = undefined; refreshNeeded = false; error = ''; }}>Annuleren</button></div>
+      <div class="actions"><button class="primary" disabled={missingItem || (form === 'devices' && (refreshNeeded || !location_id))}>Opslaan</button><button type="button" onclick={cancel}>Annuleren</button></div>
     </fieldset>
   </form>
 {:else}

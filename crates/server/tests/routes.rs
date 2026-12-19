@@ -68,5 +68,26 @@ async fn inventory_specification_includes_crud_and_location_conflict() {
             assert!(spec["paths"][&item][method]["responses"]["404"].is_object());
         }
     }
-    assert!(spec["paths"]["/api/v1/locations/{id}"]["delete"]["responses"]["409"].is_object());
+    for (path, method, description) in [
+        (
+            "/api/v1/locations/{id}",
+            "delete",
+            "De locatie bevat nog apparaten",
+        ),
+        (
+            "/api/v1/devices",
+            "post",
+            "De gekozen locatie bestaat niet meer",
+        ),
+        (
+            "/api/v1/devices/{id}",
+            "put",
+            "De gekozen locatie bestaat niet meer",
+        ),
+    ] {
+        assert_eq!(
+            spec["paths"][path][method]["responses"]["409"]["description"],
+            description
+        );
+    }
 }

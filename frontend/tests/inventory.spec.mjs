@@ -120,3 +120,44 @@ for (const editing of [false, true]) {
     expect(devices[0]).toMatchObject({ name: 'Archiefserver', hostname: 'archief.lab', notes: 'Rack 2', location_id: 1 });
   });
 }
+
+for (const kind of ['locations', 'devices']) {
+  for (const action of ['wijzigen', 'verwijderen']) {
+    test(`verdwenen record bij ${kind} ${action}`, async ({ page }) => {
+      const isDevice = kind === 'devices';
+      const location = { id: 1, name: 'Studio', labels: '', notes: '' };
+      const device = { ...location, name: 'Archiefserver', location_id: 1, hostname: 'archief.lab', ip: '' };
+      let missing = false;
+      await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+      await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+      await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+      await page.route('**/api/v1/locations', route => route.fulfill({
+        json: missing ? [{ ...location, id: 2, name: 'Werkplaats' }] : [location]
+      }));
+      await page.route('**/api/v1/devices', route => route.fulfill({ json: isDevice && !missing ? [device] : [] }));
+      await page.route(`**/api/v1/${kind}/1`, route => {
+        missing = true;
+        return route.fulfill({ status: 404 });
+      });
+      await page.goto('/');
+      const editing = action === 'wijzigen';
+      if (!editing) page.once('dialog', dialog => dialog.accept());
+      await page.getByRole('button', { name: (isDevice ? 'Apparaat ' : 'Locatie ') + action }).click();
+      if (editing) {
+        await page.getByLabel('Notities').fill('Rack 2');
+        await page.getByRole('button', { name: 'Opslaan' }).click();
+      }
+      await expect(page.getByRole('alert')).toContainText(isDevice ? 'Dit apparaat bestaat niet meer' : 'Deze locatie bestaat niet meer');
+      if (editing) {
+        await expect(page.getByLabel('Notities')).toHaveValue('Rack 2');
+        await expect(page.getByRole('button', { name: 'Opslaan' })).toBeDisabled();
+        await page.getByRole('button', { name: 'Annuleren' }).click();
+      } else {
+        await expect(page.getByRole('article')).toHaveCount(0);
+        await page.getByRole('button', { name: 'Inventaris opnieuw laden' }).click();
+      }
+      await expect(page.getByRole('heading', { name: 'Werkplaats' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: isDevice ? device.name : location.name })).toHaveCount(0);
+    });
+  }
+}

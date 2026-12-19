@@ -196,7 +196,7 @@ pub(crate) async fn update_location(
         (status=401,description="Sessie vereist"),
         (status=404,description="Onbekend ID"),
         (status=403,description="Admin en CSRF-header vereist"),
-        (status=409,description="Locatie ontbreekt of is in gebruik"),
+        (status=409,description="De locatie bevat nog apparaten"),
     )
 )]
 pub(crate) async fn delete_location(
@@ -309,7 +309,7 @@ pub(crate) async fn get_device(
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
         (status=422,description="Ongeldige inventarisvelden"),
-        (status=409,description="Locatie ontbreekt of is in gebruik"),
+        (status=409,description="De gekozen locatie bestaat niet meer"),
     )
 )]
 pub(crate) async fn create_device(
@@ -343,7 +343,7 @@ pub(crate) async fn create_device(
         (status=404,description="Onbekend ID"),
         (status=403,description="Admin en CSRF-header vereist"),
         (status=422,description="Ongeldige inventarisvelden"),
-        (status=409,description="Locatie ontbreekt of is in gebruik"),
+        (status=409,description="De gekozen locatie bestaat niet meer"),
     )
 )]
 pub(crate) async fn update_device(
