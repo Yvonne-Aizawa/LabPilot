@@ -45,7 +45,7 @@ pub(crate) struct AuditEntry {
 }
 
 /// Plan een gesimuleerde actie (Admin of Operator, met X-LabPilot-CSRF).
-#[utoipa::path(post, path="/api/v1/jobs", request_body=CreateJob,
+#[utoipa::path(post, path="/api/v1/jobs", operation_id="createJob", request_body=CreateJob,
     params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Waarde 1")),
     responses((status=202,description="In de wachtrij geplaatst",body=Job),
               (status=401,description="Ongeldige sessie"),(status=403,description="Onvoldoende rechten of CSRF-controle mislukt"),
@@ -70,7 +70,7 @@ pub(crate) async fn create(
 }
 
 /// Lees de taakstatus (alle actieve rollen).
-#[utoipa::path(get, path="/api/v1/jobs/{id}", params(("labpilot_session"=String,Cookie),("id"=i64,Path)),
+#[utoipa::path(get, path="/api/v1/jobs/{id}", operation_id="getJob", params(("labpilot_session"=String,Cookie),("id"=i64,Path)),
     responses((status=200,description="Taakstatus",body=Job),(status=401,description="Ongeldige sessie"),
               (status=404,description="Onbekende taak"),(status=500,description="Interne fout")))]
 pub(crate) async fn details(
