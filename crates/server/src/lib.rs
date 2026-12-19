@@ -1,4 +1,5 @@
 pub mod auth;
+mod inventory;
 pub mod users;
 use axum::{
     extract::{MatchedPath, Request},
@@ -45,6 +46,16 @@ async fn version() -> Json<Version> {
         auth::login,
         auth::me,
         auth::logout,
+        inventory::list_locations,
+        inventory::get_location,
+        inventory::create_location,
+        inventory::update_location,
+        inventory::delete_location,
+        inventory::list_devices,
+        inventory::get_device,
+        inventory::create_device,
+        inventory::update_device,
+        inventory::delete_device,
         users::list,
         users::details,
         users::create,

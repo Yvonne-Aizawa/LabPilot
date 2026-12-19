@@ -98,6 +98,8 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
             ),
             Action::ChangePassword,
         ))
+        .merge(protected(crate::inventory::reads(), Action::View))
+        .merge(protected(crate::inventory::writes(), Action::ManageServers))
         .merge(protected(users::routes(), Action::ManageUsers))
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::map_response(

@@ -55,3 +55,18 @@ async fn docs_use_local_specification() {
     assert!(page.contains("href=\"/api/v1/openapi.json\""));
     assert!(!page.contains("https://"));
 }
+
+#[tokio::test]
+async fn inventory_specification_includes_crud_and_location_conflict() {
+    let spec = json_body("/api/v1/openapi.json").await;
+    for resource in ["locations", "devices"] {
+        let collection = format!("/api/v1/{resource}");
+        let item = format!("{collection}/{{id}}");
+        assert!(spec["paths"][&collection]["get"]["responses"]["200"].is_object());
+        assert!(spec["paths"][&collection]["post"]["requestBody"].is_object());
+        for method in ["get", "put", "delete"] {
+            assert!(spec["paths"][&item][method]["responses"]["404"].is_object());
+        }
+    }
+    assert!(spec["paths"]["/api/v1/locations/{id}"]["delete"]["responses"]["409"].is_object());
+}

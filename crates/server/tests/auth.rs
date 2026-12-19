@@ -493,3 +493,82 @@ async fn create_and_change_password_accept_two_maximally_escaped_fields() {
     );
     login_cookie(&app, &username, &new_password).await;
 }
+
+#[tokio::test]
+async fn inventory_crud_and_permissions() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    let device = json!({"location_id":1,"name":"NAS","hostname":"nas.lab","ip":"2001:db8::1","labels":"backup","notes":"Rack 2"});
+    let location = json!({"name":"Lab"});
+    for (method, path, input, status) in [
+        ("POST", "locations", json!({"name":" "}), 422),
+        ("POST", "locations", location.clone(), 201),
+        (
+            "POST",
+            "devices",
+            json!({"location_id":1,"name":"NAS","ip":"bad"}),
+            422,
+        ),
+        ("POST", "devices", device.clone(), 201),
+        ("DELETE", "locations/1", json!(null), 409),
+        ("PUT", "locations/1", json!({"name":"Studio"}), 200),
+        ("PUT", "devices/1", device.clone(), 200),
+    ] {
+        assert_eq!(
+            api(&app, method, path, true, &admin, input).await.status(),
+            status
+        );
+    }
+    let response = api(&app, "GET", "devices/1", false, &admin, json!(null)).await;
+    let stored: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+    let mut expected = device;
+    expected["id"] = json!(1);
+    assert_eq!(stored, expected);
+    for role in ["viewer", "operator"] {
+        let user = json!({"username":role,"password":"secret","role":role});
+        assert_eq!(
+            api(&app, "POST", "users", true, &admin, user)
+                .await
+                .status(),
+            201
+        );
+        let cookie = login_cookie(&app, role, "secret").await;
+        for path in ["locations", "devices", "locations/1", "devices/1"] {
+            assert_eq!(
+                api(&app, "GET", path, false, &cookie, json!(null))
+                    .await
+                    .status(),
+                200
+            );
+        }
+        assert_eq!(
+            api(&app, "DELETE", "devices/1", true, &cookie, json!(null))
+                .await
+                .status(),
+            403
+        );
+    }
+    assert_eq!(
+        api(&app, "DELETE", "devices/1", false, &admin, json!(null))
+            .await
+            .status(),
+        403
+    );
+    for path in ["devices/1", "locations/1"] {
+        assert_eq!(
+            api(&app, "DELETE", path, true, &admin, json!(null))
+                .await
+                .status(),
+            204
+        );
+        assert_eq!(
+            api(&app, "GET", path, false, &admin, json!(null))
+                .await
+                .status(),
+            404
+        );
+    }
+}

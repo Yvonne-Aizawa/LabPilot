@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { checkServer, createClient, HttpError, type Identity } from '../lib/api/index';
 
+  import Inventory from '../lib/Inventory.svelte';
   import DashboardLayout from '../lib/DashboardLayout.svelte';
 
   const client = createClient();
@@ -184,10 +185,7 @@
       </section>
       <section aria-labelledby="inventory">
         <h2 id="inventory">Inventaris</h2>
-        <div class="empty">
-          <strong>Nog geen inventaris beschikbaar</strong>
-          <p>Hier vind je straks je locaties en apparaten.</p>
-        </div>
+        {#key user.username}<Inventory {client} admin={user.role === 'admin'} />{/key}
       </section>
     </div>
   </DashboardLayout>
@@ -226,7 +224,5 @@
   .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
   .cards section { margin: 0; padding: clamp(1.25rem, 3vw, 2rem); overflow-wrap: anywhere; }
   .cards h2 { font-size: 1.6rem; }
-  .empty { margin-top: 1.7rem; border: 1px dashed #acbbb0; border-radius: .65rem; background: #f7f9f5; padding: 2rem 1rem; text-align: center; }
-  .empty p { margin: .5rem 0 0; color: #51665b; }
   @media (max-width: 48rem) { .cards { grid-template-columns: minmax(0, 1fr); } }
 </style>

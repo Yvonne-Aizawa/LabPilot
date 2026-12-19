@@ -1,0 +1,398 @@
+use crate::auth::{Auth, INTERNAL};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post, put},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+pub(crate) fn reads() -> Router<Auth> {
+    Router::new()
+        .route("/api/v1/locations", get(list_locations))
+        .route("/api/v1/locations/{id}", get(get_location))
+        .route("/api/v1/devices", get(list_devices))
+        .route("/api/v1/devices/{id}", get(get_device))
+}
+
+pub(crate) fn writes() -> Router<Auth> {
+    Router::new()
+        .route("/api/v1/locations", post(create_location))
+        .route(
+            "/api/v1/locations/{id}",
+            put(update_location).delete(delete_location),
+        )
+        .route("/api/v1/devices", post(create_device))
+        .route(
+            "/api/v1/devices/{id}",
+            put(update_device).delete(delete_device),
+        )
+}
+
+fn db_error(error: sqlx::Error) -> StatusCode {
+    if error
+        .as_database_error()
+        .is_some_and(|db| db.is_foreign_key_violation())
+    {
+        StatusCode::CONFLICT
+    } else {
+        INTERNAL
+    }
+}
+
+fn valid_fields(name: &str, labels: &str, notes: &str) -> bool {
+    !name.trim().is_empty()
+        && name.chars().count() <= 120
+        && labels.chars().count() <= 500
+        && notes.chars().count() <= 2000
+}
+
+fn valid_hostname(value: &str) -> bool {
+    let host = value.strip_suffix('.').unwrap_or(value);
+    host.len() <= 253
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocationInput {
+    name: String,
+    #[serde(default)]
+    /// Kommagescheiden labels.
+    labels: String,
+    #[serde(default)]
+    notes: String,
+}
+
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
+pub(crate) struct Location {
+    id: i64,
+    name: String,
+    /// Kommagescheiden labels.
+    labels: String,
+    notes: String,
+}
+
+#[utoipa::path(
+    get, path="/api/v1/locations",
+    params(("labpilot_session"=String,Cookie)),
+    responses(
+        (status=200,description="Geslaagd",body=[Location]),
+        (status=401,description="Sessie vereist"),
+    )
+)]
+pub(crate) async fn list_locations(
+    State(state): State<Auth>,
+) -> Result<Json<Vec<Location>>, StatusCode> {
+    Ok(Json(
+        sqlx::query_as("SELECT * FROM locations ORDER BY name COLLATE NOCASE, id")
+            .fetch_all(&state.pool)
+            .await
+            .map_err(db_error)?,
+    ))
+}
+
+#[utoipa::path(
+    get, path="/api/v1/locations/{id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path)),
+    responses(
+        (status=200,description="Geslaagd",body=Location),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend ID"),
+    )
+)]
+pub(crate) async fn get_location(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+) -> Result<Json<Location>, StatusCode> {
+    sqlx::query_as("SELECT * FROM locations WHERE id=?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(db_error)?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[utoipa::path(
+    post, path="/api/v1/locations",
+    params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    request_body=LocationInput,
+    responses(
+        (status=201,description="Geslaagd",body=Location),
+        (status=401,description="Sessie vereist"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=422,description="Ongeldige inventarisvelden"),
+    )
+)]
+pub(crate) async fn create_location(
+    State(state): State<Auth>,
+    Json(input): Json<LocationInput>,
+) -> Result<(StatusCode, Json<Location>), StatusCode> {
+    if !valid_fields(&input.name, &input.labels, &input.notes) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            sqlx::query_as(
+                "INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *",
+            )
+            .bind(input.name.trim())
+            .bind(input.labels)
+            .bind(input.notes)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(db_error)?,
+        ),
+    ))
+}
+
+#[utoipa::path(
+    put, path="/api/v1/locations/{id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    request_body=LocationInput,
+    responses(
+        (status=200,description="Geslaagd",body=Location),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend ID"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=422,description="Ongeldige inventarisvelden"),
+    )
+)]
+pub(crate) async fn update_location(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+    Json(input): Json<LocationInput>,
+) -> Result<Json<Location>, StatusCode> {
+    if !valid_fields(&input.name, &input.labels, &input.notes) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    sqlx::query_as("UPDATE locations SET name=?, labels=?, notes=? WHERE id=? RETURNING *")
+        .bind(input.name.trim())
+        .bind(input.labels)
+        .bind(input.notes)
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(db_error)?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[utoipa::path(
+    delete, path="/api/v1/locations/{id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    responses(
+        (status=204,description="Geslaagd"),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend ID"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=409,description="Locatie ontbreekt of is in gebruik"),
+    )
+)]
+pub(crate) async fn delete_location(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, StatusCode> {
+    if sqlx::query("DELETE FROM locations WHERE id=?")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(db_error)?
+        .rows_affected()
+        == 0
+    {
+        Err(StatusCode::NOT_FOUND)
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeviceInput {
+    name: String,
+    #[serde(default)]
+    /// Kommagescheiden labels.
+    labels: String,
+    #[serde(default)]
+    notes: String,
+    location_id: i64,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    ip: String,
+}
+
+impl DeviceInput {
+    fn validate(&self) -> Result<(), StatusCode> {
+        if !valid_fields(&self.name, &self.labels, &self.notes)
+            || self.location_id <= 0
+            || (self.hostname.is_empty() && self.ip.is_empty())
+            || (!self.hostname.is_empty() && !valid_hostname(&self.hostname))
+            || (!self.ip.is_empty() && self.ip.parse::<std::net::IpAddr>().is_err())
+        {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
+pub(crate) struct Device {
+    id: i64,
+    name: String,
+    /// Kommagescheiden labels.
+    labels: String,
+    notes: String,
+    location_id: i64,
+    hostname: String,
+    ip: String,
+}
+
+#[utoipa::path(
+    get, path="/api/v1/devices",
+    params(("labpilot_session"=String,Cookie)),
+    responses(
+        (status=200,description="Geslaagd",body=[Device]),
+        (status=401,description="Sessie vereist"),
+    )
+)]
+pub(crate) async fn list_devices(
+    State(state): State<Auth>,
+) -> Result<Json<Vec<Device>>, StatusCode> {
+    Ok(Json(
+        sqlx::query_as("SELECT * FROM devices ORDER BY name COLLATE NOCASE, id")
+            .fetch_all(&state.pool)
+            .await
+            .map_err(db_error)?,
+    ))
+}
+
+#[utoipa::path(
+    get, path="/api/v1/devices/{id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path)),
+    responses(
+        (status=200,description="Geslaagd",body=Device),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend ID"),
+    )
+)]
+pub(crate) async fn get_device(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+) -> Result<Json<Device>, StatusCode> {
+    sqlx::query_as("SELECT * FROM devices WHERE id=?")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(db_error)?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[utoipa::path(
+    post, path="/api/v1/devices",
+    params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    request_body=DeviceInput,
+    responses(
+        (status=201,description="Geslaagd",body=Device),
+        (status=401,description="Sessie vereist"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=422,description="Ongeldige inventarisvelden"),
+        (status=409,description="Locatie ontbreekt of is in gebruik"),
+    )
+)]
+pub(crate) async fn create_device(
+    State(state): State<Auth>,
+    Json(input): Json<DeviceInput>,
+) -> Result<(StatusCode, Json<Device>), StatusCode> {
+    input.validate()?;
+    let device = sqlx::query_as(
+        "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+    )
+    .bind(input.name.trim())
+    .bind(input.labels)
+    .bind(input.notes)
+    .bind(input.location_id)
+    .bind(input.hostname)
+    .bind(input.ip)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(db_error)?;
+    Ok((StatusCode::CREATED, Json(device)))
+}
+
+#[utoipa::path(
+    put, path="/api/v1/devices/{id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    request_body=DeviceInput,
+    responses(
+        (status=200,description="Geslaagd",body=Device),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend ID"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=422,description="Ongeldige inventarisvelden"),
+        (status=409,description="Locatie ontbreekt of is in gebruik"),
+    )
+)]
+pub(crate) async fn update_device(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+    Json(input): Json<DeviceInput>,
+) -> Result<Json<Device>, StatusCode> {
+    input.validate()?;
+    sqlx::query_as(
+        "UPDATE devices SET name=?, labels=?, notes=?, location_id=?, hostname=?, ip=?
+         WHERE id=? RETURNING *",
+    )
+    .bind(input.name.trim())
+    .bind(input.labels)
+    .bind(input.notes)
+    .bind(input.location_id)
+    .bind(input.hostname)
+    .bind(input.ip)
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(db_error)?
+    .map(Json)
+    .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[utoipa::path(
+    delete, path="/api/v1/devices/{id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    responses(
+        (status=204,description="Geslaagd"),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend ID"),
+        (status=403,description="Admin en CSRF-header vereist"),
+    )
+)]
+pub(crate) async fn delete_device(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, StatusCode> {
+    if sqlx::query("DELETE FROM devices WHERE id=?")
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(db_error)?
+        .rows_affected()
+        == 0
+    {
+        Err(StatusCode::NOT_FOUND)
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
+}
