@@ -87,9 +87,9 @@ test('inventaris valideert lijsten en verstuurt wijzigingen met CSRF', async () 
     return options?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json([]);
   });
   assert.deepEqual(await client.devices(), []);
-  await client.mutate('devices', 7);
+  await client.remove('devices', 7, 3);
   assert.equal(calls[1].method, 'DELETE');
-  assert.equal(calls[1].path, '/api/v1/devices/7');
+  assert.equal(calls[1].path, '/api/v1/devices/7?revision=3');
   assert.equal(new Headers(calls[1].headers).get('X-LabPilot-CSRF'), '1');
   await assert.rejects(createClient(async () => Response.json([{}])).locations(), /ongeldige inventaris/);
 });

@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 for (const width of [320, 1280]) {
   test('apparaat toevoegen en verplaatsen bij ' + width + 'px', async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    const locations = ['Lab', 'Lab'].map((name, i) => ({ revision: 1, id: i + 1, name, notes: '', labels: '' }));
+    const locations = ['Lab', 'Lab', 'Lab (#1)'].map((name, i) => ({ revision: 1, id: i + 1, name, notes: '', labels: '' }));
     /** @type {Array<import('../src/lib/api/index').Device>} */
     let devices = [];
     await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
@@ -26,13 +26,13 @@ for (const width of [320, 1280]) {
     await page.getByLabel('IP-adres').fill('192.0.2.24');
     await page.getByLabel('Labels').fill('opslag, back-up');
     await page.getByRole('button', { name: 'Opslaan' }).click();
-    const source = page.getByRole('article').filter({ hasText: 'Lab (#1)' });
+    const source = page.getByRole('article').filter({ hasText: '#1 — Lab' });
     await expect(source.getByText('Archiefserver')).toBeVisible();
     await expect(source.getByRole('button', { name: 'Locatie verwijderen' })).toHaveCount(0);
     await source.getByRole('button', { name: 'Apparaat wijzigen' }).click();
-    await page.getByRole('combobox', { name: 'Locatie' }).selectOption({ label: 'Lab (#2)' });
+    await page.getByRole('combobox', { name: 'Locatie' }).selectOption({ label: '#3 — Lab (#1)' });
     await page.getByRole('button', { name: 'Opslaan' }).click();
-    await expect(page.getByRole('article').filter({ hasText: 'Lab (#2)' }).getByText('Archiefserver')).toBeVisible();
+    await expect(page.getByRole('article').filter({ hasText: '#3 — Lab (#1)' }).getByText('Archiefserver')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });
 }
@@ -50,7 +50,7 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
     return route.fulfill({ status: 201, json: locations[0] });
   });
   await page.route('**/api/v1/locations', route => route.fulfill({ status: 503 }), { times: 1 });
-  await page.route('**/api/v1/locations/4', route => {
+  await page.route('**/api/v1/locations/4*', route => {
     if (route.request().method() === 'DELETE') {
       locations = [];
       return route.fulfill({ status: 204 });
@@ -72,7 +72,7 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
   await page.getByLabel('Naam').fill('Kelder');
   await page.getByRole('button', { name: 'Opslaan' }).click();
   await expect(page.getByRole('heading', { name: 'Kelder' })).toBeVisible();
-  await page.route('**/api/v1/locations/4', route => route.fulfill({ status: 409 }), { times: 1 });
+  await page.route('**/api/v1/locations/4*', route => route.fulfill({ status: 409 }), { times: 1 });
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
   await expect(page.getByRole('alert')).toContainText('apparaten op deze locatie');
@@ -80,6 +80,12 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
   await page.getByRole('button', { name: 'Locatie wijzigen' }).click();
   await page.getByRole('button', { name: 'Annuleren' }).click();
   await expect(page.getByRole('heading', { name: 'Werkplaats' })).toBeVisible();
+  locations = [{ ...locations[0], revision: 2, name: 'Atelier' }];
+  await page.route('**/locations/4?revision=1', route => route.fulfill({ status: 412 }), { times: 1 });
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
+  await expect(page.getByRole('alert')).toContainText('bevestig het verwijderen opnieuw');
+  await expect(page.getByRole('heading', { name: '#4 — Atelier' })).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
   await expect(page.getByText('Nog geen inventaris beschikbaar')).toBeVisible();
@@ -107,7 +113,7 @@ for (const { editing, cancel } of [
     await page.getByLabel('Hostnaam').fill('archief.lab');
     await page.getByLabel('Notities').fill('Rack 2');
     const selector = page.getByRole('combobox');
-    await selector.selectOption({ label: 'Kelder' });
+    await selector.selectOption({ label: '#2 — Kelder' });
     locations = [original];
     await page.route(writePath, route => route.fulfill({ status: 409 }), { times: 1 });
     const save = page.getByRole('button', { name: 'Opslaan' });
@@ -125,7 +131,7 @@ for (const { editing, cancel } of [
     }
     await page.getByRole('button', { name: 'Locaties vernieuwen' }).click();
     await expect(selector.getByRole('option', { name: 'Kelder' })).toHaveCount(0);
-    await selector.selectOption({ label: 'Studio' });
+    await selector.selectOption({ label: '#1 — Studio' });
     await page.route(writePath, route => {
       devices = [{ ...route.request().postDataJSON(), revision: 1, id: 1 }];
       return route.fulfill({ json: devices[0] });
@@ -150,7 +156,7 @@ for (const kind of ['locations', 'devices']) {
         json: missing ? [{ ...location, id: 2, name: 'Werkplaats' }] : [location]
       }));
       await page.route('**/api/v1/devices', route => route.fulfill({ json: isDevice && !missing ? [device] : [] }));
-      await page.route(`**/api/v1/${kind}/1`, route => {
+      await page.route(`**/api/v1/${kind}/1*`, route => {
         missing = true;
         return route.fulfill({ status: 404 });
       });
@@ -308,13 +314,13 @@ for (const kind of ['locations', 'devices']) {
     await reload.click();
     await expect(page.getByRole('heading', { name: 'Archief' })).toBeVisible();
 
-    await page.route('**/api/v1/' + kind + '/2', route => {
+    await page.route('**/api/v1/' + kind + '/2*', route => {
       rows = [];
       return route.abort();
     });
     await page.getByRole('button', { name: item + ' wijzigen' }).click();
     await page.getByLabel('Notities').fill('Rack 2');
-    await page.route('**/api/v1/' + kind + '/2', route => {
+    await page.route('**/api/v1/' + kind + '/2*', route => {
       rows = [{ ...route.request().postDataJSON(), id: 2, revision: 2 }];
       return route.abort();
     }, { times: 1 });

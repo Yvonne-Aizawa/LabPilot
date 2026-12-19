@@ -1,7 +1,7 @@
 use crate::auth::{Auth, INTERNAL};
 use axum::response::ErrorResponse;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post, put},
     Json, Router,
@@ -265,10 +265,17 @@ pub(crate) async fn update_location(
     result
 }
 
+#[derive(Deserialize)]
+pub(crate) struct DeleteQuery {
+    revision: Option<i64>,
+}
+
 #[utoipa::path(
     delete, path="/api/v1/locations/{id}",
-    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("revision"=i64,Query),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     responses(
+        (status=412,description="Record gewijzigd"),
+        (status=428,description="Revisie vereist"),
         (status=204,description="Geslaagd"),
         (status=401,description="Sessie vereist"),
         (status=404,description="Onbekend ID"),
@@ -279,19 +286,30 @@ pub(crate) async fn update_location(
 pub(crate) async fn delete_location(
     State(state): State<Auth>,
     Path(id): Path<i64>,
+    Query(query): Query<DeleteQuery>,
 ) -> Result<StatusCode, StatusCode> {
-    if sqlx::query("DELETE FROM locations WHERE id=?")
+    let revision = query.revision.ok_or(StatusCode::PRECONDITION_REQUIRED)?;
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let deleted = sqlx::query("DELETE FROM locations WHERE id=? AND revision=?")
         .bind(id)
-        .execute(&state.pool)
+        .bind(revision)
+        .execute(&mut *tx)
         .await
-        .map_err(db_error)?
-        .rows_affected()
-        == 0
-    {
-        Err(StatusCode::NOT_FOUND)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+        .map_err(db_error)?;
+    if deleted.rows_affected() == 0 {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM locations WHERE id=?)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        return Err(if exists {
+            StatusCode::PRECONDITION_FAILED
+        } else {
+            StatusCode::NOT_FOUND
+        });
     }
+    tx.commit().await.map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -485,8 +503,10 @@ pub(crate) async fn update_device(
 
 #[utoipa::path(
     delete, path="/api/v1/devices/{id}",
-    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("revision"=i64,Query),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     responses(
+        (status=412,description="Record gewijzigd"),
+        (status=428,description="Revisie vereist"),
         (status=204,description="Geslaagd"),
         (status=401,description="Sessie vereist"),
         (status=404,description="Onbekend ID"),
@@ -496,17 +516,28 @@ pub(crate) async fn update_device(
 pub(crate) async fn delete_device(
     State(state): State<Auth>,
     Path(id): Path<i64>,
+    Query(query): Query<DeleteQuery>,
 ) -> Result<StatusCode, StatusCode> {
-    if sqlx::query("DELETE FROM devices WHERE id=?")
+    let revision = query.revision.ok_or(StatusCode::PRECONDITION_REQUIRED)?;
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let deleted = sqlx::query("DELETE FROM devices WHERE id=? AND revision=?")
         .bind(id)
-        .execute(&state.pool)
+        .bind(revision)
+        .execute(&mut *tx)
         .await
-        .map_err(db_error)?
-        .rows_affected()
-        == 0
-    {
-        Err(StatusCode::NOT_FOUND)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+        .map_err(db_error)?;
+    if deleted.rows_affected() == 0 {
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?)")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        return Err(if exists {
+            StatusCode::PRECONDITION_FAILED
+        } else {
+            StatusCode::NOT_FOUND
+        });
     }
+    tx.commit().await.map_err(db_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }

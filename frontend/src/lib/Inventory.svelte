@@ -23,18 +23,8 @@
   let nameField = $state<HTMLInputElement>();
 
   const currentLocationId = $derived(baseline && 'location_id' in baseline ? baseline.location_id : undefined);
-  const duplicateNames = $derived.by(() => {
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const { name } of locations) {
-      if (seen.has(name)) duplicates.add(name);
-      seen.add(name);
-    }
-    return duplicates;
-  });
-
   function locationLabel(loc: Location) {
-    return duplicateNames.has(loc.name) ? `${loc.name} (#${loc.id})` : loc.name;
+    return `#${loc.id} — ${loc.name}`;
   }
 
   function ambiguous(e: unknown) {
@@ -176,12 +166,15 @@
     if (busy || !confirm('“' + row.name + '” verwijderen?')) return;
     busy = true;
     try {
-      await client.mutate(kind, row.id);
+      await client.remove(kind, row.id, row.revision);
       await load();
     } catch (e) {
       if (e instanceof HttpError && e.status === 404) {
         loaded = false;
         error = missingMessage(kind);
+      } else if (e instanceof HttpError && e.status === 412) {
+        await load();
+        if (loaded) error = 'Het record is gewijzigd. Controleer de actuele gegevens en bevestig het verwijderen opnieuw.';
       } else if (kind === 'locations' && e instanceof HttpError && e.status === 409) {
         error = 'Verplaats of verwijder eerst de apparaten op deze locatie.';
         refreshNeeded = true;

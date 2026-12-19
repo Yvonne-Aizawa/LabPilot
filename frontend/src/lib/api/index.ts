@@ -70,13 +70,18 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
   return {
     locations: () => list<Location>('locations'),
     devices: () => list<Device>('devices'),
-    async mutate(collection: Collection, id: number | undefined, data?: (Omit<Location, 'id' | 'revision'> | Omit<Device, 'id' | 'revision'>) & { revision?: number; request_id?: string }) {
+    async remove(collection: Collection, id: number, revision: number) {
+      await send(`/api/v1/${collection}/${id}?revision=${revision}`, {
+        method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
+      }, true);
+    },
+    async mutate(collection: Collection, id: number | undefined, data: (Omit<Location, 'id' | 'revision'> | Omit<Device, 'id' | 'revision'>) & { revision?: number; request_id?: string }) {
       const row = await send('/api/v1/' + collection + (id === undefined ? '' : '/' + id), {
-        method: !data ? 'DELETE' : id === undefined ? 'POST' : 'PUT',
+        method: id === undefined ? 'POST' : 'PUT',
         headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
-      }, !data);
-      if (data && !validRow(row, collection)) throw new Error('De server gaf een ongeldige inventaris.');
+      });
+      if (!validRow(row, collection)) throw new Error('De server gaf een ongeldige inventaris.');
     },
     async login(username: string, password: string): Promise<void> {
       await send('/api/v1/auth/login', {

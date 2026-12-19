@@ -512,7 +512,7 @@ async fn inventory_crud_and_permissions() {
             422,
         ),
         ("POST", "devices", device.clone(), 201),
-        ("DELETE", "locations/1", json!(null), 409),
+        ("DELETE", "locations/1?revision=1", json!(null), 409),
         (
             "PUT",
             "locations/1",
@@ -596,9 +596,16 @@ async fn inventory_crud_and_permissions() {
     );
     for path in ["devices/1", "locations/1"] {
         assert_eq!(
-            api(&app, "DELETE", path, true, &admin, json!(null))
-                .await
-                .status(),
+            api(
+                &app,
+                "DELETE",
+                &format!("{path}?revision=2"),
+                true,
+                &admin,
+                json!(null)
+            )
+            .await
+            .status(),
             204
         );
         assert_eq!(
@@ -687,6 +694,21 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
             api(&app, "PUT", &path, true, &admin, edit).await.status(),
             412
         );
+        for (suffix, status) in [("", 428), ("?revision=1", 412)] {
+            assert_eq!(
+                api(
+                    &app,
+                    "DELETE",
+                    &format!("{path}{suffix}"),
+                    true,
+                    &admin,
+                    json!(null)
+                )
+                .await
+                .status(),
+                status
+            );
+        }
         let stored = api(&app, "GET", &path, false, &admin, json!(null)).await;
         let row: serde_json::Value =
             serde_json::from_slice(&to_bytes(stored.into_body(), 2048).await.unwrap()).unwrap();
@@ -699,15 +721,24 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
         );
         if collection == "devices" {
             assert_eq!(
-                api(&app, "DELETE", &path, true, &admin, json!(null))
-                    .await
-                    .status(),
+                api(
+                    &app,
+                    "DELETE",
+                    &format!("{path}?revision=2"),
+                    true,
+                    &admin,
+                    json!(null)
+                )
+                .await
+                .status(),
                 204
             );
-            assert_eq!(
-                to_bytes(post().await.into_body(), 2048).await.unwrap(),
-                receipt
-            );
+            let recreated = post().await;
+            assert_eq!(recreated.status(), 201);
+            let row: serde_json::Value =
+                serde_json::from_slice(&to_bytes(recreated.into_body(), 2048).await.unwrap())
+                    .unwrap();
+            assert_eq!(row["id"], 3);
             assert_eq!(
                 api(&app, "GET", &path, false, &admin, json!(null))
                     .await
@@ -716,9 +747,11 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
             );
         }
     }
-    // Both devices were created in location 1. The first is gone and the second
-    // must be removed before its location can be deleted.
-    for path in ["devices/2", "locations/1"] {
+    for path in [
+        "devices/2?revision=1",
+        "devices/3?revision=1",
+        "locations/1?revision=2",
+    ] {
         assert_eq!(
             api(&app, "DELETE", path, true, &admin, json!(null))
                 .await
@@ -738,7 +771,7 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
     assert_eq!(retry.status(), 201);
     let original: serde_json::Value =
         serde_json::from_slice(&to_bytes(retry.into_body(), 2048).await.unwrap()).unwrap();
-    assert_eq!(original["id"], 1);
+    assert_eq!(original["id"], 3);
     assert_eq!(original["name"], "Lab");
     assert_eq!(
         api(&app, "GET", "locations/1", false, &admin, json!(null))
