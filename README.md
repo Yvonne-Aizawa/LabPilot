@@ -157,6 +157,22 @@ Een ongeldige sessie, een inactief account of een onjuist huidig wachtwoord geef
 
 Rolwijzigingen gelden vanaf het volgende verzoek. Deactivering en beide wachtwoordroutes trekken alle sessies van de gebruiker in. Ook na heractivering moet de gebruiker opnieuw inloggen.
 
+## Gesimuleerde achtergrondtaken
+
+Met een actieve sessie kunnen Admin en Operator een gezondheidscontrole aanvragen via
+`POST /api/v1/jobs`. Stuur de header `X-LabPilot-CSRF: 1` en de JSON-body
+`{"action":"check_health"}`. Het antwoord (202) bevat het taak-ID en de status
+`queued`. Alle actieve rollen kunnen de status opvragen via `GET /api/v1/jobs/{id}`
+en de aanvragen en resultaten bekijken via `GET /api/v1/audit-log`.
+Tijdstippen zijn Unix-timestamps in seconden. Het auditlog bevat het numerieke
+aanvrager-ID, de actie, het taak-ID en een vaste resultaatcode.
+
+Gebruik één serverproces per SQLite-database. De worker claimt de oudste wachtende
+taak en zet de status op `running`. Na uitvoering wordt die `succeeded` of
+`failed`. Bij opstarten krijgt een achtergebleven lopende taak de foutcode
+`interrupted`. Controleer het resultaat voordat je zelf een nieuwe aanvraag doet.
+Wachtende taken worden na de herstart alsnog uitgevoerd.
+
 ## Testen in ProPR
 
 Voor implementaties en PR-vervolgopdrachten voert ProPR de setup uit vóór de agent start. Een installatiefout stopt de taak. Gebruik in niet-interactieve agent-shells `bash .propr/cargo.sh` in plaats van `cargo` om de juiste toolchain te gebruiken. De wrapper werkt ook wanneer Cargo niet op het overgeërfde PATH staat. Na afloop controleert ProPR de definitieve werkbestanden. Naast de vier Rust-controles voor opmaak, compilatie, Clippy en tests voert ProPR bij elke taak in `frontend/` achtereenvolgens `npm ci --engine-strict`, `npm run check`, `npm test`, `npm run test:browser` en `npm run build` uit. De installatie gebruikt `package-lock.json` en stopt als de Node.js-versie van de taakomgeving niet voldoet aan de eisen in `package.json`.

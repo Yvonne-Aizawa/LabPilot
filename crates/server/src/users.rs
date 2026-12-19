@@ -24,6 +24,7 @@ pub enum Role {
 pub enum Action {
     View,
     RestartService,
+    QueueJob,
     ManageServers,
     ManageUsers,
     ManageSettings,
@@ -34,7 +35,9 @@ impl Role {
     pub fn allows(self, action: Action) -> bool {
         match action {
             Action::View | Action::ChangePassword => true,
-            Action::RestartService => matches!(self, Self::Admin | Self::Operator),
+            Action::RestartService | Action::QueueJob => {
+                matches!(self, Self::Admin | Self::Operator)
+            }
             Action::ManageServers | Action::ManageUsers | Action::ManageSettings => {
                 matches!(self, Self::Admin)
             }
