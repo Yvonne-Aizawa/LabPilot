@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 for (const width of [320, 1280]) {
   test('apparaat toevoegen en verplaatsen bij ' + width + 'px', async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    const locations = ['Studio', 'Werkplaats'].map((name, i) => ({ id: i + 1, name, notes: '', labels: '' }));
+    const locations = ['Lab', 'Lab'].map((name, i) => ({ id: i + 1, name, notes: '', labels: '' }));
     /** @type {Array<import('../src/lib/api/index').Device>} */
     let devices = [];
     await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
@@ -26,13 +26,13 @@ for (const width of [320, 1280]) {
     await page.getByLabel('IP-adres').fill('192.0.2.24');
     await page.getByLabel('Labels').fill('opslag, back-up');
     await page.getByRole('button', { name: 'Opslaan' }).click();
-    const studio = page.getByRole('article').filter({ hasText: 'Studio' });
-    await expect(studio.getByText('Archiefserver')).toBeVisible();
-    await expect(studio.getByRole('button', { name: 'Locatie verwijderen' })).toHaveCount(0);
-    await studio.getByRole('button', { name: 'Apparaat wijzigen' }).click();
-    await page.getByRole('combobox', { name: 'Locatie' }).selectOption({ label: 'Werkplaats' });
+    const source = page.getByRole('article').filter({ hasText: 'Lab (#1)' });
+    await expect(source.getByText('Archiefserver')).toBeVisible();
+    await expect(source.getByRole('button', { name: 'Locatie verwijderen' })).toHaveCount(0);
+    await source.getByRole('button', { name: 'Apparaat wijzigen' }).click();
+    await page.getByRole('combobox', { name: 'Locatie' }).selectOption({ label: 'Lab (#2)' });
     await page.getByRole('button', { name: 'Opslaan' }).click();
-    await expect(page.getByRole('article').filter({ hasText: 'Werkplaats' }).getByText('Archiefserver')).toBeVisible();
+    await expect(page.getByRole('article').filter({ hasText: 'Lab (#2)' }).getByText('Archiefserver')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });
 }
@@ -176,3 +176,20 @@ for (const kind of ['locations', 'devices']) {
     });
   }
 }
+
+test('onvolledige inventaris opnieuw laden na een verplaatsing', async ({ page }) => {
+  const lab = { id: 1, name: 'Lab', notes: '', labels: '' };
+  const destination = { ...lab, id: 2, name: 'Studio' };
+  const device = { ...lab, name: 'Archiefserver', location_id: 2, hostname: 'archief.lab', ip: '' };
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+  await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+  await page.route('**/api/v1/devices', route => route.fulfill({ json: [device] }));
+  await page.route('**/api/v1/locations', route => route.fulfill({ json: [lab, destination] }));
+  await page.route('**/api/v1/locations', route => route.fulfill({ json: [lab] }), { times: 1 });
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('tijdens het laden gewijzigd');
+  await expect(page.getByRole('article')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Inventaris opnieuw laden' }).click();
+  await expect(page.getByRole('article').filter({ hasText: 'Studio' }).getByText('Archiefserver')).toBeVisible();
+});

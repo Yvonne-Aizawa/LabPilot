@@ -17,6 +17,20 @@
   let hostname = $state(''), ip = $state(''), location_id = $state<number>();
   let nameField = $state<HTMLInputElement>();
 
+  const duplicateNames = $derived.by(() => {
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { name } of locations) {
+      if (seen.has(name)) duplicates.add(name);
+      seen.add(name);
+    }
+    return duplicates;
+  });
+
+  function locationLabel(loc: Location) {
+    return duplicateNames.has(loc.name) ? `${loc.name} (#${loc.id})` : loc.name;
+  }
+
   function report(e: unknown) {
     return e instanceof Error ? e.message : 'Probeer het opnieuw.';
   }
@@ -26,7 +40,13 @@
     loaded = false;
     error = '';
     try {
-      [locations, devices] = await Promise.all([client.locations(), client.devices()]);
+      const [nextLocations, nextDevices] = await Promise.all([client.locations(), client.devices()]);
+      const locationIds = new Set(nextLocations.map(loc => loc.id));
+      if (nextDevices.some(device => !locationIds.has(device.location_id))) {
+        throw new Error('De inventaris is tijdens het laden gewijzigd. Laad de inventaris opnieuw.');
+      }
+      locations = nextLocations;
+      devices = nextDevices;
       if (form === 'devices' && !locations.some(loc => loc.id === location_id)) {
         location_id = undefined;
         error = locations.length ? 'Kies een andere locatie.' : 'Er zijn geen locaties beschikbaar.';
@@ -125,7 +145,7 @@
     <fieldset disabled={busy}>
       <label>Naam<input bind:this={nameField} bind:value={name} maxlength="120" required /></label>
       {#if form === 'devices'}
-        <label>Locatie<select bind:value={location_id} required><option value={undefined} disabled>Kies een locatie</option>{#each locations as loc (loc.id)}<option value={loc.id}>{loc.name}</option>{/each}</select></label>
+        <label>Locatie<select bind:value={location_id} required><option value={undefined} disabled>Kies een locatie</option>{#each locations as loc (loc.id)}<option value={loc.id}>{locationLabel(loc)}</option>{/each}</select></label>
         {#if refreshNeeded}<button type="button" onclick={load}>Locaties vernieuwen</button>{/if}
         <p>Vul een hostnaam, een IP-adres of beide in.</p>
         <label>Hostnaam<input bind:value={hostname} maxlength="254" /></label>
@@ -147,7 +167,7 @@
   {#each locations as loc (loc.id)}
     {@const members = devices.filter(d => d.location_id === loc.id)}
     <article>
-      <h3>{loc.name}</h3>
+      <h3>{locationLabel(loc)}</h3>
       {#if loc.labels}<small>{loc.labels}</small>{/if}
       {#if loc.notes}<p>{loc.notes}</p>{/if}
       {#if admin}<div class="actions"><button disabled={busy} onclick={() => edit('locations', loc)}>Locatie wijzigen</button>
