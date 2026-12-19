@@ -58,12 +58,14 @@ pub(crate) async fn create(
     let action = match request.action {
         JobAction::CheckHealth => "check_health",
     };
+    let mut tx = state.pool.begin().await.map_err(|_| INTERNAL)?;
     let job = sqlx::query_as("INSERT INTO jobs(requester_id, action) VALUES (?, ?) RETURNING *")
         .bind(identity.id)
         .bind(action)
-        .fetch_one(&state.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|_| INTERNAL)?;
+    tx.commit().await.map_err(|_| INTERNAL)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
@@ -106,13 +108,15 @@ pub async fn recover(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 }
 
 pub async fn run_one(pool: &SqlitePool, provider: &impl Provider) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
     let id: Option<i64> = sqlx::query_scalar(
         "UPDATE jobs SET status='running', started_at=unixepoch()
          WHERE id=(SELECT id FROM jobs WHERE status='queued' ORDER BY id LIMIT 1)
          RETURNING id",
     )
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await?;
+    tx.commit().await?;
     let Some(id) = id else {
         return Ok(false);
     };

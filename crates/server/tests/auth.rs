@@ -688,12 +688,11 @@ async fn terminal_write_retries_without_repeating_provider_action() {
         (Io, Ok(ActionResult::Healthy), "succeeded", "healthy"),
         (Full, Ok(ActionResult::Healthy), "succeeded", "healthy"),
     ] {
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO jobs(requester_id, action) VALUES (1,'check_health') RETURNING id",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let id = sqlx::query("INSERT INTO jobs(requester_id, action) VALUES (1,'check_health')")
+            .execute(&pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
         let provider = std::sync::Arc::new(PausedProvider {
             calls: AtomicUsize::new(0),
             started: Notify::new(),
@@ -817,4 +816,71 @@ async fn terminal_write_retries_without_repeating_provider_action() {
                 .unwrap();
         assert_eq!(entries, ["queued", audit]);
     }
+}
+
+#[tokio::test]
+async fn failed_job_commits_prevent_acceptance_and_execution() {
+    use labpilot_core::{ActionResult, HostStatus, ManagementAction, Provider, ProviderError};
+    use labpilot_server::jobs::run_one;
+    use sqlx::Executor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingProvider(AtomicUsize);
+
+    impl Provider for CountingProvider {
+        async fn status(&self) -> Result<HostStatus, ProviderError> {
+            unreachable!()
+        }
+
+        async fn execute(&self, _: ManagementAction) -> Result<ActionResult, ProviderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ActionResult::Healthy)
+        }
+    }
+
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let cookie = login_cookie(&app, "admin", "secret").await;
+    let action = json!({"action":"check_health"});
+
+    // The trigger succeeds during the write. SQLite checks the missing user at commit.
+    pool.execute("CREATE TABLE commit_fault(user_id INTEGER REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED)").await.unwrap();
+    pool.execute("CREATE TRIGGER reject_enqueue AFTER INSERT ON jobs BEGIN INSERT INTO commit_fault VALUES (-1); END").await.unwrap();
+    assert_eq!(
+        api(&app, "POST", "jobs", true, &cookie, action.clone())
+            .await
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let counts: (i64, i64) =
+        sqlx::query_as("SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM job_audit)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(counts, (0, 0));
+
+    pool.execute("DROP TRIGGER reject_enqueue").await.unwrap();
+    assert_eq!(
+        api(&app, "POST", "jobs", true, &cookie, action)
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    pool.execute("CREATE TRIGGER reject_claim AFTER UPDATE OF status ON jobs WHEN NEW.status='running' BEGIN INSERT INTO commit_fault VALUES (-1); END").await.unwrap();
+    let provider = CountingProvider(AtomicUsize::new(0));
+    let err = run_one(&pool, &provider).await.unwrap_err();
+    assert!(err.as_database_error().unwrap().is_foreign_key_violation());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+    let saved: (String, Option<i64>) = sqlx::query_as("SELECT status, started_at FROM jobs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, ("queued".into(), None));
+
+    pool.execute("DROP TRIGGER reject_claim").await.unwrap();
+    assert!(run_one(&pool, &provider).await.unwrap());
+    assert!(!run_one(&pool, &provider).await.unwrap());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
 }
