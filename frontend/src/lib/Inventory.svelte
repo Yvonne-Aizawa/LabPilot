@@ -37,6 +37,10 @@
     return duplicateNames.has(loc.name) ? `${loc.name} (#${loc.id})` : loc.name;
   }
 
+  function ambiguous(e: unknown) {
+    return !(e instanceof HttpError) || e.status >= 500 || e.status === 408;
+  }
+
   function report(e: unknown) {
     return e instanceof Error ? e.message : 'Probeer het opnieuw.';
   }
@@ -109,7 +113,7 @@
   }
 
   async function cancel() {
-    const reloadNeeded = missingItem || refreshNeeded || stale;
+    const reloadNeeded = missingItem || refreshNeeded || stale || uncertain;
     stale = false;
     form = undefined;
     refreshNeeded = false;
@@ -118,9 +122,13 @@
     if (reloadNeeded) await load();
   }
 
+  $effect(() => {
+    if (!admin && form && (uncertain || stale || missingItem || refreshNeeded) && !busy && !loading) void cancel();
+  });
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!form || busy || missingItem || stale) return;
+    if (!admin || !form || busy || missingItem || stale) return;
     if (!name.trim() || name.includes('\0')) {
       error = 'Vul een geldige naam in.';
       nameField?.focus();
@@ -140,6 +148,10 @@
       if (form && id !== undefined && e instanceof HttpError && e.status === 404) {
         missingItem = true;
         error = missingMessage(form) + ' Annuleer om de inventaris opnieuw te laden.';
+      } else if (id === undefined && e instanceof HttpError && e.code === 'request_id_conflict') {
+        form = undefined;
+        await load();
+        if (loaded) error = 'Deze aanvraagsleutel is al gebruikt voor andere gegevens. Start een nieuwe aanmaak.';
       } else if (baseline && e instanceof HttpError && e.status === 412) {
         stale = true;
         error = 'Een andere beheerder heeft dit record gewijzigd. Vernieuw de gegevens om je concept te vergelijken.';
@@ -151,7 +163,10 @@
       } else if (e instanceof HttpError && e.status === 422) {
         error = form === 'devices' ? 'Controleer de hostnaam en het IP-adres.' : 'Controleer de naam, labels en notities.';
       } else {
-        if (id === undefined && (!(e instanceof HttpError) || e.status >= 500)) uncertain = true;
+        if (ambiguous(e)) {
+          if (id === undefined) uncertain = true;
+          else stale = true;
+        }
         error = report(e) + (uncertain ? ' Klik opnieuw op Opslaan om dezelfde aanmaak te bevestigen.' : '');
       }
     } finally { busy = false; }
@@ -170,13 +185,16 @@
       } else if (kind === 'locations' && e instanceof HttpError && e.status === 409) {
         error = 'Verplaats of verwijder eerst de apparaten op deze locatie.';
         refreshNeeded = true;
-      } else { error = report(e); }
+      } else {
+        if (ambiguous(e)) loaded = false;
+        error = report(e);
+      }
     } finally { busy = false; }
   }
 </script>
 
 {#if error}<p role="alert">{error}</p>{/if}
-{#if loading}<p role="status">Inventaris laden…</p>
+{#if loading || (!admin && form && busy)}<p role="status">Inventaris laden…</p>
 {:else if !loaded}<button onclick={load}>Inventaris opnieuw laden</button>
 {:else if admin && form}
   <form onsubmit={save}>

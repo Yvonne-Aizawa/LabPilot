@@ -40,7 +40,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 
 ### Fase 1 — Dashboard en inventarisatie
 
-- [x] Voeg locaties en apparaten handmatig toe met hostnaam, IP-adres, labels en notities.
+- [ ] Voeg locaties en apparaten handmatig toe met hostnaam, IP-adres, labels en notities.
 - [ ] Leg relaties tussen fysieke hosts, VM’s, containers en diensten vast.
 - [ ] Controleer bereikbaarheid en toon het tijdstip van de laatste meting.
 - [ ] Bouw een responsive dashboard met filters, groepen en een licht en donker thema.

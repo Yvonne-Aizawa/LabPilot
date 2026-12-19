@@ -630,6 +630,31 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
         assert_eq!(retry.status(), 201);
         let receipt = to_bytes(first.into_body(), 2048).await.unwrap();
         assert_eq!(to_bytes(retry.into_body(), 2048).await.unwrap(), receipt);
+        let mut normalized = create.clone();
+        normalized["name"] = json!(format!(" {} ", create["name"].as_str().unwrap()));
+        let same = api(&app, "POST", collection, true, &admin, normalized).await;
+        assert_eq!(same.status(), 201);
+        assert_eq!(to_bytes(same.into_body(), 2048).await.unwrap(), receipt);
+        for (field, value) in [
+            ("name", json!("Different")),
+            ("notes", json!("Rack")),
+            ("labels", json!("Lab")),
+            ("location_id", json!(2)),
+            ("hostname", json!("other.lab")),
+            ("ip", json!("192.0.2.1")),
+        ] {
+            if collection == "locations" && matches!(field, "location_id" | "hostname" | "ip") {
+                continue;
+            }
+            let mut mismatch = create.clone();
+            mismatch[field] = value;
+            let response = api(&app, "POST", collection, true, &admin, mismatch).await;
+            assert_eq!(response.status(), 409, "{collection}.{field}");
+            assert_eq!(
+                to_bytes(response.into_body(), 2048).await.unwrap(),
+                "request_id_conflict"
+            );
+        }
         let mut separate = create.clone();
         separate["request_id"] = json!("another draft");
         let separate = api(&app, "POST", collection, true, &admin, separate).await;
@@ -691,6 +716,36 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
             );
         }
     }
+    // Both devices were created in location 1. The first is gone and the second
+    // must be removed before its location can be deleted.
+    for path in ["devices/2", "locations/1"] {
+        assert_eq!(
+            api(&app, "DELETE", path, true, &admin, json!(null))
+                .await
+                .status(),
+            204
+        );
+    }
+    let retry = api(
+        &app,
+        "POST",
+        "locations",
+        true,
+        &admin,
+        json!({"request_id":"draft","name":"Lab"}),
+    )
+    .await;
+    assert_eq!(retry.status(), 201);
+    let original: serde_json::Value =
+        serde_json::from_slice(&to_bytes(retry.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(original["id"], 1);
+    assert_eq!(original["name"], "Lab");
+    assert_eq!(
+        api(&app, "GET", "locations/1", false, &admin, json!(null))
+            .await
+            .status(),
+        404
+    );
 }
 
 #[tokio::test]

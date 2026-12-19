@@ -104,9 +104,14 @@ async fn inventory_specification_includes_crud_and_location_conflict() {
             "De locatie bevat nog apparaten",
         ),
         (
+            "/api/v1/locations",
+            "post",
+            "request_id_conflict: de aanvraagsleutel is al gebruikt met andere gegevens",
+        ),
+        (
             "/api/v1/devices",
             "post",
-            "De gekozen locatie bestaat niet meer",
+            "Onbekende locatie (lege respons) of aanvraagsleutel gebruikt met andere gegevens (request_id_conflict)",
         ),
         (
             "/api/v1/devices/{id}",

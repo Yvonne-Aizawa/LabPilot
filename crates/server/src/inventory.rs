@@ -1,4 +1,5 @@
 use crate::auth::{Auth, INTERNAL};
+use axum::response::ErrorResponse;
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -45,8 +46,9 @@ async fn create_once<'q, T>(
     pool: &sqlx::SqlitePool,
     collection: &str,
     key: Option<&str>,
+    matches_request: impl FnOnce(&T) -> bool,
     insert: sqlx::query::QueryAs<'q, sqlx::Sqlite, T, sqlx::sqlite::SqliteArguments<'q>>,
-) -> Result<(StatusCode, Json<T>), StatusCode>
+) -> Result<(StatusCode, Json<T>), ErrorResponse>
 where
     T: Serialize
         + serde::de::DeserializeOwned
@@ -61,7 +63,7 @@ where
         ));
     };
     if key.is_empty() || key.len() > 128 {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
     let receipt: Option<String> = sqlx::query_scalar(
@@ -73,7 +75,11 @@ where
     .await
     .map_err(db_error)?;
     let row = if let Some(response) = receipt {
-        serde_json::from_str(&response).map_err(|_| INTERNAL)?
+        let original = serde_json::from_str(&response).map_err(|_| INTERNAL)?;
+        if !matches_request(&original) {
+            return Err((StatusCode::CONFLICT, "request_id_conflict").into());
+        }
+        original
     } else {
         let row = insert.fetch_one(&mut *tx).await.map_err(db_error)?;
         sqlx::query("INSERT INTO inventory_create_receipts (collection, request_id, response) VALUES (?, ?, ?)")
@@ -178,6 +184,7 @@ pub(crate) async fn get_location(
     request_body=LocationInput,
     responses(
         (status=201,description="Geslaagd",body=Location),
+        (status=409,description="request_id_conflict: de aanvraagsleutel is al gebruikt met andere gegevens",body=String),
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
         (status=422,description="Ongeldige inventarisvelden"),
@@ -186,18 +193,21 @@ pub(crate) async fn get_location(
 pub(crate) async fn create_location(
     State(state): State<Auth>,
     Json(input): Json<LocationInput>,
-) -> Result<(StatusCode, Json<Location>), StatusCode> {
+) -> Result<(StatusCode, Json<Location>), ErrorResponse> {
     if !valid_fields(&input.name, &input.labels, &input.notes) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
     }
     create_once(
         &state.pool,
         "locations",
         input.request_id.as_deref(),
+        |row: &Location| {
+            row.name == input.name.trim() && row.labels == input.labels && row.notes == input.notes
+        },
         sqlx::query_as("INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *")
             .bind(input.name.trim())
-            .bind(input.labels)
-            .bind(input.notes),
+            .bind(&input.labels)
+            .bind(&input.notes),
     )
     .await
 }
@@ -381,28 +391,36 @@ pub(crate) async fn get_device(
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
         (status=422,description="Ongeldige inventarisvelden"),
-        (status=409,description="De gekozen locatie bestaat niet meer"),
+        (status=409,description="Onbekende locatie (lege respons) of aanvraagsleutel gebruikt met andere gegevens (request_id_conflict)",body=String),
     )
 )]
 pub(crate) async fn create_device(
     State(state): State<Auth>,
     Json(input): Json<DeviceInput>,
-) -> Result<(StatusCode, Json<Device>), StatusCode> {
+) -> Result<(StatusCode, Json<Device>), ErrorResponse> {
     input.validate()?;
     create_once(
         &state.pool,
         "devices",
         input.request_id.as_deref(),
+        |row: &Device| {
+            row.name == input.name.trim()
+                && row.labels == input.labels
+                && row.notes == input.notes
+                && row.location_id == input.location_id
+                && row.hostname == input.hostname
+                && row.ip == input.ip
+        },
         sqlx::query_as(
             "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
         )
         .bind(input.name.trim())
-        .bind(input.labels)
-        .bind(input.notes)
+        .bind(&input.labels)
+        .bind(&input.notes)
         .bind(input.location_id)
-        .bind(input.hostname)
-        .bind(input.ip),
+        .bind(&input.hostname)
+        .bind(&input.ip),
     )
     .await
 }

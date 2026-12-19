@@ -271,3 +271,92 @@ for (const kind of ['locations', 'devices']) {
     expect(keys[2]).not.toBe(keys[0]);
   });
 }
+
+for (const kind of ['locations', 'devices']) {
+  test('inventaris herstellen na verloren aanmaak- en verwijderantwoord: ' + kind, async ({ page }) => {
+    const device = kind === 'devices';
+    const item = device ? 'Apparaat' : 'Locatie';
+    const lab = { id: 1, revision: 1, name: 'Lab', labels: '', notes: '' };
+    /** @type {Array<import('../src/lib/api/index').Location>} */
+    let rows = [];
+    await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.route('**/api/v1/' + (device ? 'locations' : 'devices'), route => route.fulfill({ json: device ? [lab] : [] }));
+    await page.route('**/api/v1/' + kind, route => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: rows });
+      rows = [{ ...route.request().postDataJSON(), id: 2, revision: 1 }];
+      return route.abort();
+    });
+    await page.goto('/');
+    await page.getByRole('button', { name: item + ' toevoegen' }).click();
+    await page.getByLabel('Naam', { exact: true }).fill('Archief');
+    if (device) await page.getByLabel('Hostnaam').fill('archief.lab');
+    const save = page.getByRole('button', { name: 'Opslaan' });
+    await page.route('**/api/v1/' + kind, route => route.fulfill({ status: 409, body: 'request_id_conflict' }), { times: 1 });
+    await save.click();
+    await expect(page.getByRole('alert')).toContainText('aanvraagsleutel');
+    await page.getByRole('button', { name: item + ' toevoegen' }).click();
+    await page.getByLabel('Naam', { exact: true }).fill('Archief');
+    if (device) await page.getByLabel('Hostnaam').fill('archief.lab');
+    await save.click();
+    await expect(page.getByLabel('Naam', { exact: true })).toBeDisabled();
+    await page.route('**/api/v1/' + kind, route => route.fulfill({ status: 503 }), { times: 1 });
+    await page.getByRole('button', { name: 'Annuleren' }).click();
+    const reload = page.getByRole('button', { name: 'Inventaris opnieuw laden' });
+    await expect(page.getByRole('alert')).toContainText('503');
+    await reload.click();
+    await expect(page.getByRole('heading', { name: 'Archief' })).toBeVisible();
+
+    await page.route('**/api/v1/' + kind + '/2', route => {
+      rows = [];
+      return route.abort();
+    });
+    await page.getByRole('button', { name: item + ' wijzigen' }).click();
+    await page.getByLabel('Notities').fill('Rack 2');
+    await page.route('**/api/v1/' + kind + '/2', route => {
+      rows = [{ ...route.request().postDataJSON(), id: 2, revision: 2 }];
+      return route.abort();
+    }, { times: 1 });
+    await save.click();
+    await expect(page.getByRole('button', { name: 'Gegevens vernieuwen' })).toBeVisible();
+    await page.getByRole('button', { name: 'Annuleren' }).click();
+    await expect(page.getByText('Rack 2')).toBeVisible();
+
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: item + ' verwijderen' }).click();
+    await expect(reload).toBeVisible();
+    await expect(page.getByRole('button', { name: /wijzigen|verwijderen/ })).toHaveCount(0);
+    await reload.click();
+    await expect(page.getByText(device ? 'Nog geen apparaten op deze locatie.' : 'Nog geen inventaris beschikbaar')).toBeVisible();
+  });
+}
+
+test('rolwijziging tijdens aanmaken wacht op de uitkomst en ververst de inventaris', async ({ page }) => {
+  let role = 'admin';
+  const location = { id: 1, revision: 1, name: 'Werkplaats', labels: '', notes: '' };
+  let committed = false;
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role } }));
+  await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+  await page.route('**/api/v1/devices', route => route.fulfill({ json: [] }));
+  await page.route('**/api/v1/locations', route => route.fulfill({ json: committed ? [location] : [] }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Locatie toevoegen' }).click();
+  await page.getByLabel('Naam').fill(location.name);
+  const pending = page.waitForRequest(request => request.method() === 'POST');
+  const held = Promise.withResolvers();
+  await page.route('**/api/v1/locations', async route => {
+    await held.promise;
+    committed = true;
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole('button', { name: 'Opslaan' }).click();
+  await pending;
+  role = 'viewer';
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('Inventaris laden…')).toBeVisible();
+  held.resolve(undefined);
+  await expect(page.getByRole('heading', { name: location.name })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Locatie wijzigen' })).toHaveCount(0);
+});

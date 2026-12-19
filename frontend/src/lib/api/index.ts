@@ -9,9 +9,11 @@ export type Collection = 'locations' | 'devices';
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number) {
+  readonly code: string;
+  constructor(status: number, code = '') {
     super(`Het verzoek is mislukt (HTTP ${status}).`);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -26,7 +28,10 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
       } catch {
         throw new Error('Controleer of de server draait en probeer het opnieuw.');
       }
-      if (!response.ok) throw new HttpError(response.status);
+      if (!response.ok) {
+        const code = response.status === 409 && options.method === 'POST' ? await response.text() : '';
+        throw new HttpError(response.status, code);
+      }
       if (empty) {
         if (response.status !== 204) throw new Error('Onverwacht antwoord van de server.');
         return {};
