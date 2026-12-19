@@ -30,29 +30,42 @@ Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief ser
   bash .propr/setup.sh
   bash .propr/cargo.sh build --release --locked -p labpilot-server
   (cd frontend && npm ci --engine-strict && npm run build)
-  sudo install -m 0755 target/release/labpilot-server /usr/local/bin/labpilot-server
-  staging=$(sudo mktemp -d /srv/labpilot-nieuw.XXXXXXXX)
-  trap 'sudo rm -rf -- "$staging"' EXIT
+  server=/usr/local/bin/labpilot-server
+  web=/srv/labpilot
+  binary=$(sudo mktemp "$server-nieuw.XXXXXXXX")
+  staging=
+  trap 'sudo rm -f -- "$binary"; if [ -n "$staging" ]; then sudo rm -rf -- "$staging"; fi' EXIT
+  sudo install -m 0755 target/release/labpilot-server "$binary"
+  staging=$(sudo mktemp -d "$web-nieuw.XXXXXXXX")
   sudo cp -R frontend/build/. "$staging/"
   sudo chmod -R a+rX "$staging"
-  reserve=
-  if [ -e /srv/labpilot ] || [ -L /srv/labpilot ]; then
-    reserve=$(sudo mktemp -d /srv/labpilot-vorige.XXXXXXXX)
-    sudo mv -T /srv/labpilot "$reserve/labpilot"
+
+  if [ -e "$server" ] || [ -L "$server" ] || [ -e "$web" ] || [ -L "$web" ]; then
+    reserve=$(sudo mktemp -d "$web-vorige.XXXXXXXX")
+    echo "Reservemap: $reserve"
   fi
-  sudo mv -T "$staging" /srv/labpilot || {
+  if [ -e "$server" ] || [ -L "$server" ]; then
+    sudo cp -aT "$server" "$reserve/labpilot-server"
+  fi
+  vorige_webmap=false
+  if [ -e "$web" ] || [ -L "$web" ]; then
+    sudo mv -T "$web" "$reserve/labpilot"
+    vorige_webmap=true
+  fi
+  if sudo mv -T "$staging" "$web"; then
+    # Publiceer de backend als laatste, met één rename op hetzelfde bestandssysteem.
+    sudo mv -T "$binary" "$server" && exit 0
     status=$?
-    if [ -n "$reserve" ]; then
-      sudo mv -T "$reserve/labpilot" /srv/labpilot
-      sudo rmdir "$reserve"
-    fi
-    exit "$status"
-  }
-  trap - EXIT
+    sudo mv -T "$web" "$staging"
+  else
+    status=$?
+  fi
+  if "$vorige_webmap"; then sudo mv -T "$reserve/labpilot" "$web"; fi
+  exit "$status"
 )
 ```
 
-Ga alleen verder als het volledige bouw- en installatieblok slaagt. Bij vervanging staat de vorige webmap onder `/srv/labpilot-vorige.*/labpilot`. Na controle van de installatie kun je de bijbehorende reservemap opruimen.
+Ga alleen verder als het volledige blok slaagt. Bij vervanging bevat de gemelde reservemap de vorige binary en webmap. Ruim deze map na controle op. Voer één publicatie tegelijk uit en houd bij upgrade en herstel de backend gestopt tot de controles vóór de herstart slagen. Caddy kan tijdens de twee hernoemingen kort een ontbrekende of nieuwe webmap zien. Na stroomuitval, een afgebroken proces of een fout tijdens het terugzetten is handmatige controle nodig. Houd de service dan gestopt en gebruik de reservemap of de release van de koude back-up om beide onderdelen te herstellen. Gebruik bij reeds uitgevoerde migraties ook de bijbehorende databack-up.
 
 Alleen op een host die uitsluitend LabPilot bedient, installeer je het hele bestand:
 

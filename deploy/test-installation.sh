@@ -106,12 +106,19 @@ for build in rust frontend; do
     test ! -s "$log"
 done
 
-# Apply the documented block to two distinct frontend build trees.
+# Exercise the documented block with distinguishable backend and frontend releases.
 sed -e "s|/srv/labpilot|$tmp/labpilot|g" \
     -e "s|/usr/local/bin/labpilot-server|$tmp/server|g" "$tmp/build-install" > "$tmp/local-install"
 cat > "$tmp/bin/sudo" <<'STUB'
 #!/bin/sh
 case "${failure:-}:$1" in
+    backend-copy:install) exit 42 ;;
+    backend-publish:mv)
+        if [ "$4" = "$HOME/server" ]; then exit 42; fi ;;
+    backup-copy:cp)
+        if [ "$2" = -aT ]; then exit 42; fi ;;
+    backup-rename:mv)
+        if [ "$3" = "$HOME/labpilot" ]; then exit 42; fi ;;
     copy:cp) cp frontend/build/index.html "$4/" && exit 42 ;;
     permissions:chmod) exit 42 ;;
     publish:mv)
@@ -123,19 +130,39 @@ exec "$@"
 STUB
 export rust_status=0 frontend_status=0
 mkdir -p frontend/build/_app/immutable
+printf '#!/bin/sh\necho A\n' > target/release/labpilot-server
 echo A > frontend/build/_app/immutable/old.js
+status=0
+failure=backend-publish sh "$tmp/local-install" || status=$?
+test "$status" = 42
+test ! -e "$tmp/server"
+test ! -e "$tmp/labpilot"
 sh "$tmp/local-install"
 diff -qr frontend/build "$tmp/labpilot"
 cp -R frontend/build "$tmp/release-a"
 mv frontend/build/_app/immutable/{old,new}.js
 echo B > frontend/build/index.html
-for failure in copy permissions publish; do
+printf '#!/bin/sh\necho B\n' > target/release/labpilot-server
+for failure in backend-copy copy permissions backup-copy backup-rename publish backend-publish; do
     status=0
     failure="$failure" sh "$tmp/local-install" || status=$?
     test "$status" = 42
+    test "$("$tmp/server")" = A
     diff -qr "$tmp/release-a" "$tmp/labpilot"
-    if compgen -G "$tmp/labpilot-nieuw.*" > /dev/null; then exit 1; fi
+    for prefix in server labpilot; do
+        if compgen -G "$tmp/$prefix-nieuw.*" > /dev/null; then exit 1; fi
+    done
 done
 sh "$tmp/local-install"
 diff -qr frontend/build "$tmp/labpilot"
 diff -qr "$tmp/release-a" "$tmp"/labpilot-vorige.*/labpilot
+test "$("$tmp/server")" = B
+backup_web=("$tmp"/labpilot-vorige.*/labpilot)
+test "$("${backup_web[0]%/*}/labpilot-server")" = A
+# Restore A through the same entry point, including removal of B-only assets.
+rm -r frontend/build
+cp -R "$tmp/release-a" frontend/build
+printf '#!/bin/sh\necho A\n' > target/release/labpilot-server
+sh "$tmp/local-install"
+cmp target/release/labpilot-server "$tmp/server"
+diff -qr frontend/build "$tmp/labpilot"
