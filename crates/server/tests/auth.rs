@@ -719,66 +719,64 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
             to_bytes(post().await.into_body(), 2048).await.unwrap(),
             receipt
         );
-        if collection == "devices" {
-            assert_eq!(
-                api(
-                    &app,
-                    "DELETE",
-                    &format!("{path}?revision=2"),
-                    true,
-                    &admin,
-                    json!(null)
-                )
-                .await
-                .status(),
-                204
-            );
-            let recreated = post().await;
-            assert_eq!(recreated.status(), 201);
-            let row: serde_json::Value =
-                serde_json::from_slice(&to_bytes(recreated.into_body(), 2048).await.unwrap())
-                    .unwrap();
-            assert_eq!(row["id"], 3);
-            assert_eq!(
-                api(&app, "GET", &path, false, &admin, json!(null))
-                    .await
-                    .status(),
-                404
-            );
-        }
     }
-    for path in [
-        "devices/2?revision=1",
-        "devices/3?revision=1",
-        "locations/1?revision=2",
+    assert_eq!(
+        api(
+            &app,
+            "DELETE",
+            "devices/2?revision=1",
+            true,
+            &admin,
+            json!(null)
+        )
+        .await
+        .status(),
+        204
+    );
+    for (collection, mut create) in [
+        (
+            "devices",
+            json!({"request_id":"draft","name":"NAS","location_id":1,"hostname":"nas.lab"}),
+        ),
+        ("locations", json!({"request_id":"draft","name":"Lab"})),
     ] {
+        let path = format!("{collection}/1?revision=2");
         assert_eq!(
-            api(&app, "DELETE", path, true, &admin, json!(null))
+            api(&app, "DELETE", &path, true, &admin, json!(null))
                 .await
                 .status(),
             204
         );
+        let list = || api(&app, "GET", collection, false, &admin, json!(null));
+        let current = list().await;
+        assert_eq!(current.status(), 200);
+        let before = to_bytes(current.into_body(), 2048).await.unwrap();
+        assert_eq!(
+            api(&app, "POST", collection, true, &admin, create.clone())
+                .await
+                .status(),
+            410
+        );
+        assert_eq!(
+            to_bytes(list().await.into_body(), 2048).await.unwrap(),
+            before
+        );
+        create["request_id"] = json!("fresh after deletion");
+        let created = api(&app, "POST", collection, true, &admin, create).await;
+        assert_eq!(created.status(), 201);
+        if collection == "devices" {
+            let device: serde_json::Value =
+                serde_json::from_slice(&to_bytes(created.into_body(), 2048).await.unwrap())
+                    .unwrap();
+            let path = format!("devices/{}?revision=1", device["id"]);
+            assert_eq!(
+                api(&app, "DELETE", &path, true, &admin, json!(null))
+                    .await
+                    .status(),
+                204
+            );
+        }
     }
-    let retry = api(
-        &app,
-        "POST",
-        "locations",
-        true,
-        &admin,
-        json!({"request_id":"draft","name":"Lab"}),
-    )
-    .await;
-    assert_eq!(retry.status(), 201);
-    let original: serde_json::Value =
-        serde_json::from_slice(&to_bytes(retry.into_body(), 2048).await.unwrap()).unwrap();
-    assert_eq!(original["id"], 3);
-    assert_eq!(original["name"], "Lab");
-    assert_eq!(
-        api(&app, "GET", "locations/1", false, &admin, json!(null))
-            .await
-            .status(),
-        404
-    );
 }
 
 #[tokio::test]

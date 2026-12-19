@@ -92,7 +92,21 @@ async fn inventory_specification_includes_crud_and_location_conflict() {
         let collection = format!("/api/v1/{resource}");
         let item = format!("{collection}/{{id}}");
         assert!(spec["paths"][&collection]["get"]["responses"]["200"].is_object());
-        assert!(spec["paths"][&collection]["post"]["requestBody"].is_object());
+        for (path, method) in [(&collection, "post"), (&item, "put")] {
+            let reference = spec["paths"][path][method]["requestBody"]["content"]
+                ["application/json"]["schema"]["$ref"]
+                .as_str()
+                .unwrap();
+            let schema = spec.pointer(reference.strip_prefix('#').unwrap()).unwrap();
+            let required = schema["required"].as_array().unwrap();
+            assert_eq!(
+                required.iter().any(|field| field == "revision"),
+                method == "put"
+            );
+            if method == "put" {
+                assert_eq!(schema["properties"]["revision"]["type"], "integer");
+            }
+        }
         for method in ["get", "put", "delete"] {
             assert!(spec["paths"][&item][method]["responses"]["404"].is_object());
         }

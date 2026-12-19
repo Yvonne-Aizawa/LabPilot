@@ -138,10 +138,12 @@
       if (form && id !== undefined && e instanceof HttpError && e.status === 404) {
         missingItem = true;
         error = missingMessage(form) + ' Annuleer om de inventaris opnieuw te laden.';
-      } else if (id === undefined && e instanceof HttpError && e.code === 'request_id_conflict') {
+      } else if (id === undefined && e instanceof HttpError && (e.status === 410 || e.code === 'request_id_conflict')) {
         form = undefined;
         await load();
-        if (loaded) error = 'Deze aanvraagsleutel is al gebruikt voor andere gegevens. Start een nieuwe aanmaak.';
+        if (loaded) error = e.status === 410
+          ? 'Het eerder aangemaakte record is verwijderd.'
+          : 'Deze aanvraagsleutel is al gebruikt voor andere gegevens. Start een nieuwe aanmaak.';
       } else if (baseline && e instanceof HttpError && e.status === 412) {
         stale = true;
         error = 'Een andere beheerder heeft dit record gewijzigd. Vernieuw de gegevens om je concept te vergelijken.';

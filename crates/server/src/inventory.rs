@@ -75,7 +75,9 @@ where
     .await
     .map_err(db_error)?;
     let row = if let Some(response) = receipt {
-        let original = serde_json::from_str(&response).map_err(|_| INTERNAL)?;
+        let original = serde_json::from_str::<Option<T>>(&response)
+            .map_err(|_| INTERNAL)?
+            .ok_or(StatusCode::GONE)?;
         if !matches_request(&original) {
             return Err((StatusCode::CONFLICT, "request_id_conflict").into());
         }
@@ -112,20 +114,44 @@ fn valid_hostname(value: &str) -> bool {
         })
 }
 
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocationInput {
-    /// Vereist bij wijzigen: revisie van het geopende record.
-    revision: Option<i64>,
-    /// Stabiele sleutel voor herhaalde aanmaakverzoeken.
-    request_id: Option<String>,
-    name: String,
-    #[serde(default)]
-    /// Kommagescheiden labels.
-    labels: String,
-    #[serde(default)]
-    notes: String,
+// POST and PUT share inventory fields. Keep revision optional during decoding
+// so PUT can distinguish a missing precondition (428) from malformed JSON.
+macro_rules! inventory_inputs {
+    ($create:ident, $update:ident { $($fields:tt)* }) => {
+        #[derive(Deserialize, ToSchema)]
+        #[serde(deny_unknown_fields)]
+        pub(crate) struct $create {
+            #[serde(rename = "revision")]
+            _revision: Option<i64>,
+            /// Stabiele sleutel voor herhaalde aanmaakverzoeken.
+            request_id: Option<String>,
+            $($fields)*
+        }
+
+        #[derive(Deserialize, ToSchema)]
+        #[serde(deny_unknown_fields)]
+        pub(crate) struct $update {
+            /// Revisie van het geopende record.
+            #[schema(required = true, value_type = i64)]
+            revision: Option<i64>,
+            #[serde(rename = "request_id")]
+            _request_id: Option<String>,
+            $($fields)*
+        }
+    };
 }
+
+inventory_inputs!(
+    LocationInput,
+    LocationUpdate {
+        name: String,
+        #[serde(default)]
+        /// Kommagescheiden labels.
+        labels: String,
+        #[serde(default)]
+        notes: String,
+    }
+);
 
 #[derive(Deserialize, Serialize, sqlx::FromRow, ToSchema)]
 pub(crate) struct Location {
@@ -183,6 +209,7 @@ pub(crate) async fn get_location(
     params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     request_body=LocationInput,
     responses(
+        (status=410,description="Het eerder aangemaakte record is verwijderd"),
         (status=201,description="Geslaagd",body=Location),
         (status=409,description="request_id_conflict: de aanvraagsleutel is al gebruikt met andere gegevens",body=String),
         (status=401,description="Sessie vereist"),
@@ -215,7 +242,7 @@ pub(crate) async fn create_location(
 #[utoipa::path(
     put, path="/api/v1/locations/{id}",
     params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
-    request_body=LocationInput,
+    request_body=LocationUpdate,
     responses(
         (status=412,description="Record is gewijzigd"),
         (status=428,description="Revisie vereist"),
@@ -229,7 +256,7 @@ pub(crate) async fn create_location(
 pub(crate) async fn update_location(
     State(state): State<Auth>,
     Path(id): Path<i64>,
-    Json(input): Json<LocationInput>,
+    Json(input): Json<LocationUpdate>,
 ) -> Result<Json<Location>, StatusCode> {
     if !valid_fields(&input.name, &input.labels, &input.notes) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
@@ -312,38 +339,40 @@ pub(crate) async fn delete_location(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DeviceInput {
-    /// Vereist bij wijzigen: revisie van het geopende record.
-    revision: Option<i64>,
-    /// Stabiele sleutel voor herhaalde aanmaakverzoeken.
-    request_id: Option<String>,
-    name: String,
-    #[serde(default)]
-    /// Kommagescheiden labels.
-    labels: String,
-    #[serde(default)]
-    notes: String,
-    location_id: i64,
-    #[serde(default)]
-    hostname: String,
-    #[serde(default)]
-    ip: String,
-}
-
-impl DeviceInput {
-    fn validate(&self) -> Result<(), StatusCode> {
-        if !valid_fields(&self.name, &self.labels, &self.notes)
-            || self.location_id <= 0
-            || (self.hostname.is_empty() && self.ip.is_empty())
-            || (!self.hostname.is_empty() && !valid_hostname(&self.hostname))
-            || (!self.ip.is_empty() && self.ip.parse::<std::net::IpAddr>().is_err())
-        {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
-        }
-        Ok(())
+inventory_inputs!(
+    DeviceInput,
+    DeviceUpdate {
+        name: String,
+        #[serde(default)]
+        /// Kommagescheiden labels.
+        labels: String,
+        #[serde(default)]
+        notes: String,
+        location_id: i64,
+        #[serde(default)]
+        hostname: String,
+        #[serde(default)]
+        ip: String,
     }
+);
+
+fn validate_device(
+    name: &str,
+    labels: &str,
+    notes: &str,
+    location_id: i64,
+    hostname: &str,
+    ip: &str,
+) -> Result<(), StatusCode> {
+    if !valid_fields(name, labels, notes)
+        || location_id <= 0
+        || (hostname.is_empty() && ip.is_empty())
+        || (!hostname.is_empty() && !valid_hostname(hostname))
+        || (!ip.is_empty() && ip.parse::<std::net::IpAddr>().is_err())
+    {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    Ok(())
 }
 
 #[derive(Deserialize, Serialize, sqlx::FromRow, ToSchema)]
@@ -405,6 +434,7 @@ pub(crate) async fn get_device(
     params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     request_body=DeviceInput,
     responses(
+        (status=410,description="Het eerder aangemaakte record is verwijderd"),
         (status=201,description="Geslaagd",body=Device),
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
@@ -416,7 +446,14 @@ pub(crate) async fn create_device(
     State(state): State<Auth>,
     Json(input): Json<DeviceInput>,
 ) -> Result<(StatusCode, Json<Device>), ErrorResponse> {
-    input.validate()?;
+    validate_device(
+        &input.name,
+        &input.labels,
+        &input.notes,
+        input.location_id,
+        &input.hostname,
+        &input.ip,
+    )?;
     create_once(
         &state.pool,
         "devices",
@@ -446,7 +483,7 @@ pub(crate) async fn create_device(
 #[utoipa::path(
     put, path="/api/v1/devices/{id}",
     params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
-    request_body=DeviceInput,
+    request_body=DeviceUpdate,
     responses(
         (status=412,description="Record is gewijzigd"),
         (status=428,description="Revisie vereist"),
@@ -461,9 +498,16 @@ pub(crate) async fn create_device(
 pub(crate) async fn update_device(
     State(state): State<Auth>,
     Path(id): Path<i64>,
-    Json(input): Json<DeviceInput>,
+    Json(input): Json<DeviceUpdate>,
 ) -> Result<Json<Device>, StatusCode> {
-    input.validate()?;
+    validate_device(
+        &input.name,
+        &input.labels,
+        &input.notes,
+        input.location_id,
+        &input.hostname,
+        &input.ip,
+    )?;
     let revision = input.revision.ok_or(StatusCode::PRECONDITION_REQUIRED)?;
     let mut tx = state.pool.begin().await.map_err(db_error)?;
     let updated = sqlx::query_as(

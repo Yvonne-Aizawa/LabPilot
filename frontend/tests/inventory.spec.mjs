@@ -240,42 +240,49 @@ for (const kind of ['locations', 'devices']) {
 }
 
 for (const kind of ['locations', 'devices']) {
-  test('aanmaak herhalen na verloren antwoord: ' + kind, async ({ page }) => {
-    const lab = { id: 1, revision: 1, name: 'Lab', labels: '', notes: '' };
-    const isDevice = kind === 'devices';
-    /** @type {string[]} */
-    const keys = [];
-    await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
-    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
-    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
-    await page.route('**/api/v1/locations', route => route.fulfill({ json: [lab] }));
-    await page.route('**/api/v1/devices', route => route.fulfill({ json: [] }));
-    await page.route('**/api/v1/' + kind, route => {
-      if (route.request().method() === 'GET') return route.fallback();
-      const draft = route.request().postDataJSON();
-      keys.push(draft.request_id);
-      // The server received the creation, but its response never reaches the form.
-      if (keys.length === 1) return;
-      return route.fulfill({ status: 201, json: { ...draft, id: 2, revision: 1 } });
-    });
-    await page.goto('/');
-    const add = page.getByRole('button', { name: isDevice ? 'Apparaat toevoegen' : 'Locatie toevoegen' });
-    const save = page.getByRole('button', { name: 'Opslaan' });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await add.click();
-      await page.getByLabel('Naam', { exact: true }).fill('Archief');
-      if (isDevice) await page.getByLabel('Hostnaam').fill('archief.lab');
-      await save.click();
-      if (!attempt) {
-        await expect(page.getByRole('alert')).toContainText('niet binnen de tijd', { timeout: 10000 });
+  for (const deleted of [false, true]) {
+    test(`aanmaak herhalen na verloren antwoord (${deleted ? 'verwijderd' : 'bestaand'}): ${kind}`, async ({ page }) => {
+      const lab = { id: 1, revision: 1, name: 'Lab', labels: '', notes: '' };
+      const isDevice = kind === 'devices';
+      /** @type {string[]} */
+      const keys = [];
+      await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+      await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+      await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+      await page.route('**/api/v1/locations', route => route.fulfill({ json: [lab] }));
+      await page.route('**/api/v1/devices', route => route.fulfill({ json: [] }));
+      await page.route('**/api/v1/' + kind, route => {
+        if (route.request().method() === 'GET') return route.fallback();
+        const draft = route.request().postDataJSON();
+        keys.push(draft.request_id);
+        // The server received the creation, but its response never reaches the form.
+        if (keys.length === 1) return;
+        if (deleted && keys.length === 2) return route.fulfill({ status: 410 });
+        return route.fulfill({ status: 201, json: { ...draft, id: 2, revision: 1 } });
+      });
+      await page.goto('/');
+      const add = page.getByRole('button', { name: isDevice ? 'Apparaat toevoegen' : 'Locatie toevoegen' });
+      const save = page.getByRole('button', { name: 'Opslaan' });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await add.click();
+        await page.getByLabel('Naam', { exact: true }).fill('Archief');
+        if (isDevice) await page.getByLabel('Hostnaam').fill('archief.lab');
         await save.click();
+        if (!attempt) {
+          await expect(page.getByRole('alert')).toContainText('niet binnen de tijd', { timeout: 10000 });
+          await save.click();
+          if (deleted) {
+            await expect(page.getByRole('alert')).toHaveText('Het eerder aangemaakte record is verwijderd.');
+            await expect(page.getByRole('heading', { name: 'Archief' })).toHaveCount(0);
+          }
+        }
+        await expect(add).toBeVisible();
       }
-      await expect(add).toBeVisible();
-    }
-    expect(keys[0]).toMatch(/^[a-f0-9]{32}$/);
-    expect(keys[1]).toBe(keys[0]);
-    expect(keys[2]).not.toBe(keys[0]);
-  });
+      expect(keys[0]).toMatch(/^[a-f0-9]{32}$/);
+      expect(keys[1]).toBe(keys[0]);
+      expect(keys[2]).not.toBe(keys[0]);
+    });
+  }
 }
 
 for (const kind of ['locations', 'devices']) {
