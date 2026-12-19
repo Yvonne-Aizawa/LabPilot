@@ -66,7 +66,25 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
 
 ## Back-up, upgrade en herstel
 
-1. Stop voor een koude back-up alle schrijvers met `docker compose stop` of `sudo systemctl stop labpilot`. Sluit ook eventuele beheeropdrachten. Kopieer de **hele datamap** inclusief eventuele SQLite-WAL- en SHM-bestanden naar een nieuwe privéback-upmap. Gebruik voor Compose bijvoorbeeld `(umask 077; cp -a "$LABPILOT_STATE/data" "$backup/data")` met een bestaande privémap in `$backup`. Kopieer native als root `/var/lib/labpilot` met behoud van rechten.
+1. Stop voor een koude back-up alle schrijvers met `docker compose stop` of `sudo systemctl stop labpilot`. Sluit ook eventuele beheeropdrachten. Kopieer de **hele datamap** inclusief eventuele SQLite-WAL- en SHM-bestanden naar een nieuwe privéback-upmap. Kopieer native als root `/var/lib/labpilot` met behoud van rechten.
+
+   Stel voor Compose `backup` in op het pad van de gekozen, bestaande back-upmap. Die map moet van jou zijn en modus 0700 hebben. Voer het volgende blok uit en ga alleen verder als de kopie slaagt.
+
+   ```sh
+   (
+     : "${backup:?Stel backup in op de gekozen privéback-upmap}"
+     : "${LABPILOT_STATE:?Stel LABPILOT_STATE in op de Compose-datamap}"
+     if [ ! -d "$backup" ] || [ "$(stat -Lc '%u:%a' -- "$backup")" != "$(id -u):700" ]; then
+       echo "Back-up afgebroken: $backup moet een bestaande eigen map met modus 0700 zijn." >&2
+       exit 1
+     fi
+     mkdir -m 0700 -- "$backup/data" &&
+       cp -a -- "$LABPILOT_STATE/data/." "$backup/data/"
+   )
+   ```
+
+   Elke poging vereist een nieuwe doelmap `data`. Mislukt de kopie, beschouw de gedeeltelijke back-up als onbruikbaar en kies voor de volgende poging een nieuwe privéback-upmap.
+
 2. Bewaar de bijbehorende 32-byte sleutel afzonderlijk op beveiligde opslag. Gebruik bij Compose `$LABPILOT_STATE/keys/master.key`, bij systemd `/etc/labpilot/master.key`. Noteer release, datum en welke sleutelkopie bij de database hoort. Beperk ook toegang tot de database-back-up omdat deze account- en sessiegegevens bevat.
 3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Vervang native de binary, frontendbestanden, unit en het LabPilot-siteblok als één release, herhaal beide configuratiecontroles en voer `sudo systemctl daemon-reload && sudo systemctl restart labpilot caddy` uit. De backend migreert vóór het openen van de poort. Controleer health, versie en inloggen met het bestaande account.
 4. Stop bij herstel de Compose-services met `docker compose stop`. Stop bij native herstel op een gedeelde host alleen de backend met `sudo systemctl stop labpilot` en laat Caddy draaien. Op een host die uitsluitend LabPilot bedient, stop je beide services met `sudo systemctl stop labpilot caddy`. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up.
