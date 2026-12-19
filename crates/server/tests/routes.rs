@@ -84,3 +84,58 @@ async fn docs_use_local_specification() {
     assert!(page.contains("href=\"/api/v1/openapi.json\""));
     assert!(!page.contains("https://"));
 }
+
+#[tokio::test]
+async fn inventory_specification_includes_crud_and_location_conflict() {
+    let spec = json_body("/api/v1/openapi.json").await;
+    for resource in ["locations", "devices"] {
+        let collection = format!("/api/v1/{resource}");
+        let item = format!("{collection}/{{id}}");
+        assert!(spec["paths"][&collection]["get"]["responses"]["200"].is_object());
+        for (path, method) in [(&collection, "post"), (&item, "put")] {
+            let reference = spec["paths"][path][method]["requestBody"]["content"]
+                ["application/json"]["schema"]["$ref"]
+                .as_str()
+                .unwrap();
+            let schema = spec.pointer(reference.strip_prefix('#').unwrap()).unwrap();
+            let required = schema["required"].as_array().unwrap();
+            assert_eq!(
+                required.iter().any(|field| field == "revision"),
+                method == "put"
+            );
+            if method == "put" {
+                assert_eq!(schema["properties"]["revision"]["type"], "integer");
+            }
+        }
+        for method in ["get", "put", "delete"] {
+            assert!(spec["paths"][&item][method]["responses"]["404"].is_object());
+        }
+    }
+    for (path, method, description) in [
+        (
+            "/api/v1/locations/{id}",
+            "delete",
+            "De locatie bevat nog apparaten",
+        ),
+        (
+            "/api/v1/locations",
+            "post",
+            "request_id_conflict: de aanvraagsleutel is al gebruikt met andere gegevens",
+        ),
+        (
+            "/api/v1/devices",
+            "post",
+            "Onbekende locatie (lege respons) of aanvraagsleutel gebruikt met andere gegevens (request_id_conflict)",
+        ),
+        (
+            "/api/v1/devices/{id}",
+            "put",
+            "De gekozen locatie bestaat niet meer",
+        ),
+    ] {
+        assert_eq!(
+            spec["paths"][path][method]["responses"]["409"]["description"],
+            description
+        );
+    }
+}

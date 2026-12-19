@@ -3,16 +3,22 @@ export interface Version { version: string }
 
 export interface Identity { username: string; role: string }
 
+export interface Location { revision: number; id: number; name: string; labels: string; notes: string }
+export interface Device extends Location { location_id: number; hostname: string; ip: string }
+export type Collection = 'locations' | 'devices';
+
 export class HttpError extends Error {
   status: number;
-  constructor(status: number) {
+  readonly code: string;
+  constructor(status: number, code = '') {
     super(`Het verzoek is mislukt (HTTP ${status}).`);
     this.status = status;
+    this.code = code;
   }
 }
 
 export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
-  async function read(path: string, options: RequestInit = {}): Promise<Record<string, unknown>> {
+  async function send(path: string, options: RequestInit = {}, empty = false): Promise<unknown> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -22,16 +28,17 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
       } catch {
         throw new Error('Controleer of de server draait en probeer het opnieuw.');
       }
-      if (!response.ok) throw new HttpError(response.status);
-      if (options.method === 'POST') {
+      if (!response.ok) {
+        const code = response.status === 409 && options.method === 'POST' ? await response.text() : '';
+        throw new HttpError(response.status, code);
+      }
+      if (empty) {
         if (response.status !== 204) throw new Error('Onverwacht antwoord van de server.');
         return {};
       }
       const body: unknown = await response.json().catch(() => null);
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        throw new Error('De server gaf een ongeldig antwoord.');
-      }
-      return body as Record<string, unknown>;
+      if (body === null) throw new Error('De server gaf een ongeldig antwoord.');
+      return body;
     } catch (error) {
       if (controller.signal.aborted) throw new Error('De server antwoordde niet binnen de tijd.');
       throw error;
@@ -40,12 +47,47 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
     }
   }
 
+  async function read(path: string): Promise<Record<string, unknown>> {
+    const body = await send(path);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('De server gaf een ongeldig antwoord.');
+    return body as Record<string, unknown>;
+  }
+  function validRow(value: unknown, collection: Collection) {
+    if (!value || typeof value !== 'object') return false;
+    const row = value as Record<string, unknown>;
+    return Number.isSafeInteger(row.id) && typeof row.revision === 'number' && Number.isSafeInteger(row.revision) && row.revision > 0
+      && ['name', 'labels', 'notes'].every(key => typeof row[key] === 'string')
+      && (collection === 'locations' || (Number.isSafeInteger(row.location_id)
+        && typeof row.hostname === 'string' && typeof row.ip === 'string'));
+  }
+  async function list<T extends Location>(collection: Collection): Promise<T[]> {
+    const rows = await send('/api/v1/' + collection);
+    if (!Array.isArray(rows) || !rows.every(row => validRow(row, collection))) {
+      throw new Error('De server gaf een ongeldige inventaris.');
+    }
+    return rows;
+  }
   return {
+    locations: () => list<Location>('locations'),
+    devices: () => list<Device>('devices'),
+    async remove(collection: Collection, id: number, revision: number) {
+      await send(`/api/v1/${collection}/${id}?revision=${revision}`, {
+        method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
+      }, true);
+    },
+    async mutate(collection: Collection, id: number | undefined, data: (Omit<Location, 'id' | 'revision'> | Omit<Device, 'id' | 'revision'>) & { revision?: number; request_id?: string }) {
+      const row = await send('/api/v1/' + collection + (id === undefined ? '' : '/' + id), {
+        method: id === undefined ? 'POST' : 'PUT',
+        headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      if (!validRow(row, collection)) throw new Error('De server gaf een ongeldige inventaris.');
+    },
     async login(username: string, password: string): Promise<void> {
-      await read('/api/v1/auth/login', {
+      await send('/api/v1/auth/login', {
         method: 'POST', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password })
-      });
+      }, true);
     },
     async me(): Promise<Identity> {
       const { username, role } = await read('/api/v1/auth/me');
@@ -55,7 +97,7 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
       return { username, role };
     },
     async logout(): Promise<void> {
-      await read('/api/v1/auth/logout', { method: 'POST', headers: { 'X-LabPilot-CSRF': '1' } });
+      await send('/api/v1/auth/logout', { method: 'POST', headers: { 'X-LabPilot-CSRF': '1' } }, true);
     },
     async health(): Promise<Health> {
       const body = await read('/health');

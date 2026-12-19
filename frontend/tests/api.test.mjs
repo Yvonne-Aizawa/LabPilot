@@ -78,3 +78,18 @@ test('auth behoudt HTTP-foutcodes en weigert een onvolledige identiteit', async 
   const client = createClient(async () => Response.json({ username: 'demo' }));
   await assert.rejects(client.me(), /ongeldige identiteit/);
 });
+
+test('inventaris valideert lijsten en verstuurt wijzigingen met CSRF', async () => {
+  /** @type {Array<RequestInit & { path: RequestInfo | URL }>} */
+  const calls = [];
+  const client = createClient(async (path, options) => {
+    calls.push({ path, ...options });
+    return options?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json([]);
+  });
+  assert.deepEqual(await client.devices(), []);
+  await client.remove('devices', 7, 3);
+  assert.equal(calls[1].method, 'DELETE');
+  assert.equal(calls[1].path, '/api/v1/devices/7?revision=3');
+  assert.equal(new Headers(calls[1].headers).get('X-LabPilot-CSRF'), '1');
+  await assert.rejects(createClient(async () => Response.json([{}])).locations(), /ongeldige inventaris/);
+});

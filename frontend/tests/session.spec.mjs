@@ -1,5 +1,11 @@
 import { test, expect } from '@playwright/test';
 
+
+test.beforeEach(async ({ page }) => {
+  for (const resource of ['locations', 'devices']) {
+    await page.route('**/api/v1/' + resource, route => route.fulfill({ json: [] }));
+  }
+});
 test('achtergrondcontroles behouden een lopende statusvernieuwing', async ({ page }) => {
   await page.clock.install();
   const pending = Promise.withResolvers();
@@ -184,6 +190,7 @@ for (const width of [1280, 320]) {
     await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCount(0);
     restore.resolve(undefined);
     await expect(page.getByText('Nog geen inventaris beschikbaar')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Locatie toevoegen' })).toHaveCount(0);
 
     const link = page.getByRole('link', { name: 'Dashboard' });
     if (width === 320) {

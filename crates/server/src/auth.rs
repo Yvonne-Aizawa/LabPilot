@@ -98,6 +98,8 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
             ),
             Action::ChangePassword,
         ))
+        .merge(protected(crate::inventory::reads(), Action::View))
+        .merge(protected(crate::inventory::writes(), Action::ManageServers))
         .merge(protected(
             Router::new().route("/api/v1/jobs", post(crate::jobs::create)),
             Action::QueueJob,
