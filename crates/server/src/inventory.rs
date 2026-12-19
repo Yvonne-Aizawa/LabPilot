@@ -166,14 +166,16 @@ pub(crate) async fn create_location(
     if !valid_fields(&input.name, &input.labels, &input.notes) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
     let row =
         sqlx::query_as("INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *")
             .bind(input.name.trim())
             .bind(&input.labels)
             .bind(&input.notes)
-            .fetch_one(&state.pool)
+            .fetch_one(&mut *tx)
             .await
             .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -391,6 +393,7 @@ pub(crate) async fn create_device(
         &input.hostname,
         &input.ip,
     )?;
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
     let row = sqlx::query_as(
         "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
@@ -401,9 +404,10 @@ pub(crate) async fn create_device(
     .bind(input.location_id)
     .bind(&input.hostname)
     .bind(&input.ip)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 

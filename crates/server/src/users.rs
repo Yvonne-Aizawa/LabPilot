@@ -176,6 +176,7 @@ pub(crate) async fn create(
 ) -> Result<(StatusCode, Json<User>), StatusCode> {
     validate_username(&input.username)?;
     let hash = hash_password(input.password).await?;
+    let mut tx = state.pool.begin().await.map_err(write_error)?;
     let user = sqlx::query_as(
         "INSERT INTO users(username,password_hash,role) VALUES(?,?,?)
          RETURNING id,username,role,active",
@@ -183,9 +184,10 @@ pub(crate) async fn create(
     .bind(input.username)
     .bind(hash)
     .bind(input.role)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(write_error)?;
+    tx.commit().await.map_err(write_error)?;
     Ok((StatusCode::CREATED, Json(user)))
 }
 /// Naam, rol of actieve status wijzigen (Admin).
@@ -210,7 +212,8 @@ pub(crate) async fn update(
     if let Some(name) = &input.username {
         validate_username(name)?;
     }
-    sqlx::query_as(
+    let mut tx = state.pool.begin().await.map_err(write_error)?;
+    let user = sqlx::query_as(
         "UPDATE users SET username=coalesce(?,username),role=coalesce(?,role),active=coalesce(?,active) WHERE id=?
          RETURNING id,username,role,active"
     )
@@ -218,11 +221,12 @@ pub(crate) async fn update(
     .bind(input.role)
     .bind(input.active)
     .bind(id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(write_error)?
-    .map(Json)
-    .ok_or(StatusCode::NOT_FOUND)
+    .ok_or(StatusCode::NOT_FOUND)?;
+    tx.commit().await.map_err(write_error)?;
+    Ok(Json(user))
 }
 /// Wachtwoord resetten en sessies intrekken (Admin).
 #[utoipa::path(post, path = "/api/v1/users/{id}/password",

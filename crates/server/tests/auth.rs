@@ -1087,3 +1087,158 @@ async fn failed_job_commits_prevent_acceptance_and_execution() {
     assert!(!run_one(&pool, &provider).await.unwrap());
     assert_eq!(provider.0.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn user_and_inventory_responses_follow_sqlite_commits() {
+    use sqlx::Executor;
+
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    pool.execute(
+        "CREATE TABLE commit_fault(id INTEGER REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED)",
+    )
+    .await
+    .unwrap();
+
+    let device = json!({"name":"NAS","location_id":1,"hostname":"nas.lab"});
+    let mut device_edit = device.clone();
+    device_edit["revision"] = json!(1);
+    device_edit["name"] = json!("New NAS");
+    for (event, method, path, input, failure, success) in [
+        (
+            "INSERT ON users",
+            "POST",
+            "users",
+            json!({"username":"user","password":"old","role":"viewer"}),
+            500,
+            201,
+        ),
+        (
+            "INSERT ON locations",
+            "POST",
+            "locations",
+            json!({"name":"Lab"}),
+            409,
+            201,
+        ),
+        ("INSERT ON devices", "POST", "devices", device, 409, 201),
+        (
+            "UPDATE ON devices",
+            "PUT",
+            "devices/1",
+            device_edit,
+            409,
+            200,
+        ),
+        (
+            "UPDATE ON locations",
+            "PUT",
+            "locations/1",
+            json!({"revision":1,"name":"Studio"}),
+            409,
+            200,
+        ),
+        (
+            "DELETE ON devices",
+            "DELETE",
+            "devices/1?revision=2",
+            json!(null),
+            409,
+            204,
+        ),
+        (
+            "DELETE ON locations",
+            "DELETE",
+            "locations/1?revision=2",
+            json!(null),
+            409,
+            204,
+        ),
+    ] {
+        let collection = path.split('/').next().unwrap();
+        let snapshot = || async {
+            let response = api(&app, "GET", collection, false, &admin, json!(null)).await;
+            assert_eq!(response.status(), 200);
+            to_bytes(response.into_body(), usize::MAX).await.unwrap()
+        };
+        let before = snapshot().await;
+        let trigger = format!("CREATE TRIGGER reject_write AFTER {event} BEGIN INSERT INTO commit_fault VALUES(-1); END");
+        pool.execute(trigger.as_str()).await.unwrap();
+        assert_eq!(
+            api(&app, method, path, true, &admin, input.clone())
+                .await
+                .status(),
+            failure,
+            "{event}"
+        );
+        let faults: i64 = sqlx::query_scalar("SELECT count(*) FROM commit_fault")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(faults, 0, "{event}");
+        assert_eq!(snapshot().await, before, "{event}");
+        pool.execute("DROP TRIGGER reject_write").await.unwrap();
+        assert_eq!(
+            api(&app, method, path, true, &admin, input).await.status(),
+            success,
+            "{event}"
+        );
+    }
+
+    let user = login_cookie(&app, "user", "old").await;
+    pool.execute("CREATE TRIGGER reject_user_update AFTER UPDATE ON users BEGIN INSERT INTO commit_fault VALUES(-1); END").await.unwrap();
+    for (method, path, cookie, input) in [
+        ("PATCH", "users/2", &admin, json!({"active":false})),
+        (
+            "POST",
+            "users/2/password",
+            &admin,
+            json!({"new_password":"replacement"}),
+        ),
+        (
+            "POST",
+            "auth/password",
+            &user,
+            json!({"current_password":"old","new_password":"replacement"}),
+        ),
+    ] {
+        assert_eq!(
+            api(&app, method, path, true, cookie, input).await.status(),
+            500,
+            "{path}"
+        );
+        assert_eq!(
+            api(&app, "GET", "auth/me", false, &user, json!(null))
+                .await
+                .status(),
+            200,
+            "{path}"
+        );
+    }
+    login_cookie(&app, "user", "old").await;
+    pool.execute("DROP TRIGGER reject_user_update")
+        .await
+        .unwrap();
+    assert_eq!(
+        api(
+            &app,
+            "PATCH",
+            "users/2",
+            true,
+            &admin,
+            json!({"active":false})
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        api(&app, "GET", "auth/me", false, &user, json!(null))
+            .await
+            .status(),
+        401
+    );
+}
