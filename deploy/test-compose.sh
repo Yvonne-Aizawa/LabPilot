@@ -17,7 +17,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir "$state/data" "$state/keys"
-openssl rand 32 > "$state/keys/master.key"
+sh deploy/generate-master-key.sh "$state/keys"
 
 probe() {
     local url="http://$("${compose[@]}" port web 8081)"

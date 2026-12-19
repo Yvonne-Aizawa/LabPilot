@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Run the operator's installation blocks with service commands isolated.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export HOME="$tmp" log="$tmp/commands" PATH="$tmp/bin:$PATH"
+mkdir "$tmp/bin"
+block() {
+    awk -v marker="$1" '/^```sh$/ { inside=1; body=""; next }
+        inside && /^```$/ { if (index(body,marker)) { printf "%s",body; exit }; inside=0 }
+        inside { body=body $0 "\n" }' deploy/INSTALLATIE.md
+}
+
+# Route native key generation into the test directory. Record any later step.
+cat > "$tmp/bin/sudo" <<'SH'
+#!/bin/sh
+case "$*" in
+    "install -d "*) mkdir -p "$HOME/native" ;;
+    "-u labpilot sh -s -- /etc/labpilot") exec sh -s -- "$HOME/native" ;;
+    "caddy validate "*) exit "$validation" ;;
+    *) echo "$*" >> "$log" ;;
+esac
+SH
+cat > "$tmp/bin/openssl" <<'SH'
+#!/bin/sh
+head -c "$bytes" /dev/zero
+exit "$rand_status"
+SH
+printf '#!/bin/sh\necho "$*" >> "$log"\n' > "$tmp/bin/docker"
+printf '#!/bin/sh\nexit "$active_status"\n' > "$tmp/bin/systemctl"
+chmod +x "$tmp/bin/"*
+
+for method in compose native; do
+    if [[ $method == compose ]]; then
+        block 'docker compose up' > "$tmp/install"
+        dir="$HOME/.local/share/labpilot/keys"
+    else
+        block 'sudo -u labpilot sh -s' > "$tmp/install"
+        dir="$HOME/native"
+    fi
+    for scenario in failed short; do
+        export bytes=32 rand_status=1
+        if [[ $scenario == short ]]; then export bytes=31 rand_status=0; fi
+        if sh "$tmp/install"; then exit 1; fi
+        test -z "$(ls -A "$dir")"
+        test ! -s "$log"
+    done
+    export bytes=32 rand_status=0
+    sh "$tmp/install"
+    test -s "$log"
+    if grep -Eq 'systemctl .*restart .*caddy' "$log"; then exit 1; fi
+    test "$(stat -c '%s:%a' "$dir/master.key")" = 32:600
+    echo original > "$dir/master.key"
+    : > "$log"
+    if sh "$tmp/install"; then exit 1; fi
+    test "$(cat "$dir/master.key")" = original
+    test ! -s "$log"
+done
+
+# Exercise the backend command from the upgrade procedure independently.
+upgrade=$(sed -n '/^3\. Bouw voor een upgrade/{s/.*`\(sudo systemctl daemon-reload[^`]*\)`.*/\1/p;}' deploy/INSTALLATIE.md)
+sh -c "$upgrade"
+test "$(cat "$log")" = $'systemctl daemon-reload\nsystemctl restart labpilot'
+: > "$log"
+
+block 'systemctl is-active' > "$tmp/proxy"
+export active_status=0 validation=1
+if sh "$tmp/proxy"; then exit 1; fi
+test ! -s "$log"
+export validation=0
+sh "$tmp/proxy"
+test "$(cat "$log")" = 'systemctl reload caddy'
+: > "$log"
+export active_status=3
+sh "$tmp/proxy"
+test "$(cat "$log")" = 'systemctl start caddy'
