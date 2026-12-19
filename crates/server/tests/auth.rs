@@ -633,18 +633,43 @@ async fn terminal_write_retries_without_repeating_provider_action() {
     let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
     let pool = labpilot_database::open(&url).await.unwrap();
     init_admin(&pool, "admin", "secret".into()).await.unwrap();
-    let worker_pool = sqlx::SqlitePool::connect_with(
-        url.parse::<SqliteConnectOptions>()
-            .unwrap()
-            .busy_timeout(Duration::ZERO),
-    )
-    .await
-    .unwrap();
+    let worker_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            url.parse::<SqliteConnectOptions>()
+                .unwrap()
+                .busy_timeout(Duration::ZERO),
+        )
+        .await
+        .unwrap();
 
-    for (outcome, status, audit) in [
-        (Ok(ActionResult::Healthy), "succeeded", "healthy"),
-        (Err(ProviderError::ActionFailed), "failed", "action_failed"),
-        (Err(ProviderError::Unreachable), "failed", "unreachable"),
+    enum Failure {
+        Full,
+        Locked,
+        LockedThroughShutdown,
+    }
+    use Failure::*;
+    for (failure, outcome, status, audit) in [
+        (
+            LockedThroughShutdown,
+            Ok(ActionResult::Healthy),
+            "failed",
+            "interrupted",
+        ),
+        (Locked, Ok(ActionResult::Healthy), "succeeded", "healthy"),
+        (
+            Locked,
+            Err(ProviderError::ActionFailed),
+            "failed",
+            "action_failed",
+        ),
+        (
+            Locked,
+            Err(ProviderError::Unreachable),
+            "failed",
+            "unreachable",
+        ),
+        (Full, Ok(ActionResult::Healthy), "succeeded", "healthy"),
     ] {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO jobs(requester_id, action) VALUES (1,'check_health') RETURNING id",
@@ -652,33 +677,82 @@ async fn terminal_write_retries_without_repeating_provider_action() {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let provider = PausedProvider {
+        let provider = std::sync::Arc::new(PausedProvider {
             calls: AtomicUsize::new(0),
             started: Notify::new(),
             resume: Notify::new(),
             outcome,
-        };
-        let work = labpilot_server::jobs::run_one(&worker_pool, &provider);
-        tokio::pin!(work);
+        });
+        let mut work = tokio::spawn({
+            let provider = provider.clone();
+            let pool = worker_pool.clone();
+            async move {
+                assert!(labpilot_server::jobs::run_one(&pool, provider.as_ref())
+                    .await
+                    .unwrap());
+            }
+        });
         tokio::select! {
             result = &mut work => panic!("worker ended before provider execution: {result:?}"),
             () = provider.started.notified() => {}
         }
-        let mut lock = pool.begin().await.unwrap();
-        sqlx::query("UPDATE jobs SET action=action WHERE id=?")
-            .bind(id)
-            .execute(&mut *lock)
+        let lock = if matches!(failure, Full) {
+            // Force an audit insert to need more pages than the writer can allocate.
+            sqlx::query("CREATE TABLE padding(data BLOB)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "CREATE TRIGGER grow_audit AFTER INSERT ON job_audit BEGIN
+                         INSERT INTO padding VALUES (zeroblob(1048576)); END",
+            )
+            .execute(&pool)
             .await
             .unwrap();
+            sqlx::query("PRAGMA max_page_count=1")
+                .execute(&worker_pool)
+                .await
+                .unwrap();
+            None
+        } else {
+            let mut lock = pool.begin().await.unwrap();
+            sqlx::query("UPDATE jobs SET action=action WHERE id=?")
+                .bind(id)
+                .execute(&mut *lock)
+                .await
+                .unwrap();
+            Some(lock)
+        };
         provider.resume.notify_one();
         assert!(timeout(Duration::from_millis(150), &mut work)
             .await
             .is_err());
-        lock.rollback().await.unwrap();
-        assert!(timeout(Duration::from_secs(5), work)
+        if matches!(failure, LockedThroughShutdown) {
+            let worker = work.abort_handle();
+            timeout(
+                Duration::from_secs(2),
+                labpilot_server::jobs::finish_worker(work, Duration::from_millis(50)),
+            )
             .await
-            .unwrap()
-            .unwrap());
+            .unwrap();
+            assert!(worker.is_finished());
+            lock.unwrap().rollback().await.unwrap();
+            labpilot_server::jobs::recover(&pool).await.unwrap();
+            provider.resume.notify_one();
+            assert!(!labpilot_server::jobs::run_one(&pool, provider.as_ref())
+                .await
+                .unwrap());
+        } else {
+            if let Some(lock) = lock {
+                lock.rollback().await.unwrap();
+            } else {
+                sqlx::query("PRAGMA max_page_count=1073741823")
+                    .execute(&worker_pool)
+                    .await
+                    .unwrap();
+            }
+            labpilot_server::jobs::finish_worker(work, Duration::from_secs(5)).await;
+        }
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         let saved: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=?")
             .bind(id)

@@ -4,6 +4,7 @@ use std::{
     env, io,
     net::{IpAddr, SocketAddr},
     str::FromStr,
+    time::Duration,
 };
 use tokio::net::TcpListener;
 
@@ -135,7 +136,7 @@ async fn main() -> io::Result<()> {
     })
     .await?;
     let _ = stop_worker.send(());
-    let _ = worker.await;
+    labpilot_server::jobs::finish_worker(worker, Duration::from_secs(5)).await;
     cleanup.abort();
     database.close().await;
     tracing::info!("Server afgesloten");
