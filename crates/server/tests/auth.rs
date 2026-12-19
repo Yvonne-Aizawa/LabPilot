@@ -644,6 +644,17 @@ async fn inventory_rejects_stale_edits_and_deletes() {
         edit["revision"] = json!(1);
         let mut winner = edit.clone();
         if collection == "devices" {
+            let destination = api(
+                &app,
+                "POST",
+                "locations",
+                true,
+                &admin,
+                json!({"name":"Office"}),
+            )
+            .await;
+            assert_eq!(destination.status(), 201);
+            winner["location_id"] = json!(2);
             winner["hostname"] = json!("new.lab");
         } else {
             winner["name"] = json!("Studio");
