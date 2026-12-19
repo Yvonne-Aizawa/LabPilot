@@ -20,6 +20,10 @@ LabPilot wordt een zelf te hosten beheeromgeving voor fysieke servers, virtuele 
 
 De voorgestelde stack bestaat uit Rust, Axum, SQLite, SvelteKit en TypeScript. De [architectuur en repositoryindeling](ROADMAP.md#voorgestelde-architectuur) beschrijven hoe de onderdelen samenwerken.
 
+## Lokaal installeren
+
+De [installatiehandleiding](deploy/INSTALLATIE.md) beschrijft Docker Compose en systemd, inclusief het eerste beheerdersaccount, upgrades en herstel.
+
 ## Lokaal ontwikkelen
 
 De Cargo-workspace bevat vier crates. De SQLite-opslag staat in `crates/database`. In `crates/core` staat de gedeelde domeinlogica, in `crates/providers` komen de concrete koppelingen met beheerde systemen en `crates/server` bevat het uitvoerbare programma. De kern kan zelfstandig worden gebouwd en getest.
