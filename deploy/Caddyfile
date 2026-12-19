@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https off
+}
+
+{$LABPILOT_WEB_ADDRESS:http://127.0.0.1:8081} {
+	bind {$LABPILOT_WEB_BIND:127.0.0.1}
+	@backend path /health /api/* /docs
+	handle @backend {
+		reverse_proxy {$LABPILOT_BACKEND:127.0.0.1:8080}
+	}
+	handle {
+		root * /srv/labpilot
+		file_server
+	}
+}

@@ -1,0 +1,64 @@
+# LabPilot lokaal installeren
+
+Beide installaties bieden de frontend op `http://127.0.0.1:8081/`. Caddy stuurt de API, `/health` en `/docs` op dezelfde origin naar de backend. Voer de opdrachten uit vanuit de hoofdmap van één release.
+
+## Docker Compose
+
+Gebruik op Linux Docker Engine met de Compose v2-plugin, OpenSSL en een gewone gebruiker. Onderstaande rechten gelden voor een lokale Docker-daemon zonder UID-remapping. Kies een blijvend projectpad en bewaar de volgende variabelen voor latere Compose-opdrachten in je shellprofiel of in een lokaal Compose-env-bestand. De variabelen bevatten alleen paden en numerieke gebruikers-ID's.
+
+```sh
+export LABPILOT_STATE="$HOME/.local/share/labpilot"
+export LABPILOT_UID="$(id -u)" LABPILOT_GID="$(id -g)"
+install -d -m 0700 "$LABPILOT_STATE" "$LABPILOT_STATE/data" "$LABPILOT_STATE/keys"
+(umask 077; set -C; openssl rand 32 > "$LABPILOT_STATE/keys/master.key")
+docker compose up --build --wait
+docker compose exec backend labpilot-server init-admin beheerder
+```
+
+Genereer de sleutel uitsluitend bij een nieuwe installatie. Typ het gekozen wachtwoord bij de verborgen prompt. Controleer `docker compose ps`, open de frontend en log in. Alleen de webpoort is gepubliceerd. De backend kan de datamap beschrijven en de apart aangekoppelde sleutel lezen. Met `docker compose stop` krijgt de backend SIGTERM en maximaal 30 seconden om verzoeken af te ronden.
+
+## Native installatie met systemd
+
+Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief service), OpenSSL, een C-compiler en Node.js volgens `frontend/package.json`. Gebruik de meegeleverde Caddyfile op een host die voor LabPilot is ingericht. Neem op een gedeelde webserver het siteblok op in de bestaande configuratie. Bouw als gewone gebruiker.
+
+```sh
+bash .propr/setup.sh
+bash .propr/cargo.sh build --release --locked -p labpilot-server
+(cd frontend && npm ci --engine-strict && npm run build)
+sudo install -m 0755 target/release/labpilot-server /usr/local/bin/labpilot-server
+sudo install -d -m 0755 /srv/labpilot
+sudo cp -R frontend/build/. /srv/labpilot/
+sudo chmod -R a+rX /srv/labpilot
+sudo install -m 0644 deploy/Caddyfile /etc/caddy/Caddyfile
+sudo caddy validate --config /etc/caddy/Caddyfile
+```
+
+Maak bij de eerste installatie een systeemaccount zonder login en een privésleutel. systemd beheert de persistente map `/var/lib/labpilot`. Alleen het serviceaccount heeft toegang tot de database. De sleutel staat daarbuiten en is binnen de service alleen leesbaar.
+
+```sh
+sudo useradd --system --user-group --home-dir /var/lib/labpilot --no-create-home --shell /usr/sbin/nologin labpilot
+sudo install -d -m 0700 -o labpilot -g labpilot /etc/labpilot
+sudo -u labpilot sh -c 'umask 077; set -C; openssl rand 32 > /etc/labpilot/master.key'
+sudo install -m 0644 deploy/labpilot.service /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/labpilot.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now labpilot.service
+sudo -u labpilot sh -c 'cd /var/lib/labpilot && umask 077 && exec /usr/local/bin/labpilot-server init-admin beheerder'
+sudo systemctl enable caddy
+sudo systemctl restart caddy
+curl -fsS http://127.0.0.1:8081/health
+curl -fsS http://127.0.0.1:8081/api/v1/version
+```
+
+Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u caddy`. Voor toegang op afstand kun je de loopbackpoort via SSH doorsturen. Gebruik bij publicatie een HTTPS-proxy en stel `LABPILOT_SECURE_COOKIE=true` in voor de backend. Gebruik daarvoor de Compose-variabele of een systemd-drop-in met `Environment=LABPILOT_SECURE_COOKIE=true` onder `[Service]`. Hermaak de Compose-container of herlaad systemd en herstart de service.
+
+## Back-up, upgrade en herstel
+
+1. Stop voor een koude back-up alle schrijvers met `docker compose stop` of `sudo systemctl stop labpilot`. Sluit ook eventuele beheeropdrachten. Kopieer de **hele datamap** inclusief eventuele SQLite-WAL- en SHM-bestanden naar een nieuwe privéback-upmap. Gebruik voor Compose bijvoorbeeld `(umask 077; cp -a "$LABPILOT_STATE/data" "$backup/data")` met een bestaande privémap in `$backup`. Kopieer native als root `/var/lib/labpilot` met behoud van rechten.
+2. Bewaar de bijbehorende 32-byte sleutel afzonderlijk op beveiligde opslag. Gebruik bij Compose `$LABPILOT_STATE/keys/master.key`, bij systemd `/etc/labpilot/master.key`. Noteer release, datum en welke sleutelkopie bij de database hoort. Beperk ook toegang tot de database-back-up omdat deze account- en sessiegegevens bevat.
+3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Vervang native de binary, frontendbestanden, unit en Caddy-configuratie als één release, herhaal beide configuratiecontroles en voer `sudo systemctl daemon-reload && sudo systemctl restart labpilot caddy` uit. De backend migreert vóór het openen van de poort. Controleer health, versie en inloggen met het bestaande account.
+4. Stop bij herstel de services. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up. Start Compose met `docker compose up --force-recreate --wait` zodat ook de sleutel opnieuw wordt aangekoppeld, of start native beide services. Controleer health, inloggen en toegang tot bestaande providergegevens.
+
+## Installatie controleren
+
+`bash deploy/test-compose.sh` bouwt de images en test met een eigen projectnaam, tijdelijke opslag, willekeurige sleutel en vrije loopbackpoort. De test controleert de frontend, health en versie, stopt de containers, controleert de afsluitmelding en vergelijkt de migratietijd na opnieuw aanmaken. Vereisten naast Docker zijn Bash, OpenSSL, curl, jq en Python 3. CI voert deze test en de systemd-unitcontrole uit. Lokaal zijn de unit met `systemd-analyze verify` en de Caddyfile met `caddy validate` gecontroleerd. De gebouwde frontend, een JavaScript-asset, de API en SIGTERM zijn samen getest met afzonderlijke native processen. Een koude kopie van een tijdelijke installatie is teruggezet en gecontroleerd door een bestaande sessie te hervatten en opnieuw in te loggen. De implementatieomgeving had geen Docker-daemon of draaiende systemd-systeemmanager. Een start bij het booten en volledig back-upherstel op een installatiehost zijn nog praktijktests.

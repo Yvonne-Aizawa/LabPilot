@@ -1,0 +1,26 @@
+[Unit]
+Description=LabPilot API
+
+[Service]
+User=labpilot
+Group=labpilot
+StateDirectory=labpilot
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/labpilot
+UMask=0077
+Environment=LABPILOT_DATABASE_URL=sqlite:///var/lib/labpilot/labpilot.db
+Environment=LABPILOT_MASTER_KEY_FILE=/etc/labpilot/master.key
+ExecStart=/usr/local/bin/labpilot-server
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,60 @@
+services:
+  backend:
+    build:
+      context: .
+      target: backend
+    user: "${LABPILOT_UID:?stel LABPILOT_UID in}:${LABPILOT_GID:?stel LABPILOT_GID in}"
+    environment:
+      LABPILOT_HOST: 0.0.0.0
+      LABPILOT_DATABASE_URL: sqlite:///data/labpilot.db
+      LABPILOT_MASTER_KEY_FILE: /run/master.key
+      LABPILOT_SECURE_COOKIE: "${LABPILOT_SECURE_COOKIE:-false}"
+    volumes:
+      - type: bind
+        source: ${LABPILOT_STATE:?stel LABPILOT_STATE in}/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LABPILOT_STATE:?stel LABPILOT_STATE in}/keys/master.key
+        target: /run/master.key
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  web:
+    build:
+      context: .
+      target: web
+    environment:
+      LABPILOT_WEB_ADDRESS: ":8081"
+      LABPILOT_WEB_BIND: 0.0.0.0
+      XDG_CONFIG_HOME: /tmp
+      XDG_DATA_HOME: /tmp
+      LABPILOT_BACKEND: backend:8080
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LABPILOT_WEB_PORT-8081}:8081"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

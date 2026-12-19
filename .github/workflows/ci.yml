@@ -94,3 +94,21 @@ jobs:
       - name: Frontend bouwen
         working-directory: frontend
         run: npm run build
+
+      - name: Systemd-unit verifiëren
+        run: |
+          sudo install -m 0755 target/debug/labpilot-server /usr/local/bin/labpilot-server
+          systemd-analyze verify deploy/labpilot.service
+
+  installation:
+    name: Compose-installatie
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Broncode ophalen
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Start, webinterface, API, shutdown en persistentie testen
+        run: bash deploy/test-compose.sh
