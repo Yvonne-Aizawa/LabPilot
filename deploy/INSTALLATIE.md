@@ -69,11 +69,35 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
 1. Stop voor een koude back-up alle schrijvers met `docker compose stop` of `sudo systemctl stop labpilot`. Sluit ook eventuele beheeropdrachten. Kopieer de **hele datamap** inclusief eventuele SQLite-WAL- en SHM-bestanden naar een nieuwe privéback-upmap. Gebruik voor Compose bijvoorbeeld `(umask 077; cp -a "$LABPILOT_STATE/data" "$backup/data")` met een bestaande privémap in `$backup`. Kopieer native als root `/var/lib/labpilot` met behoud van rechten.
 2. Bewaar de bijbehorende 32-byte sleutel afzonderlijk op beveiligde opslag. Gebruik bij Compose `$LABPILOT_STATE/keys/master.key`, bij systemd `/etc/labpilot/master.key`. Noteer release, datum en welke sleutelkopie bij de database hoort. Beperk ook toegang tot de database-back-up omdat deze account- en sessiegegevens bevat.
 3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Vervang native de binary, frontendbestanden, unit en het LabPilot-siteblok als één release, herhaal beide configuratiecontroles en voer `sudo systemctl daemon-reload && sudo systemctl restart labpilot caddy` uit. De backend migreert vóór het openen van de poort. Controleer health, versie en inloggen met het bestaande account.
-4. Stop bij herstel de services. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up. Voer vanuit de bronmap van die release met de oorspronkelijke projectnaam `docker compose up --build --force-recreate --wait` uit. Zo worden beide images opnieuw gebouwd en wordt de herstelde sleutel opnieuw aangekoppeld. Start bij een native installatie beide services. Controleer health, inloggen en toegang tot bestaande providergegevens.
+4. Stop bij herstel beide services met `docker compose stop` of `sudo systemctl stop labpilot caddy`. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up.
+
+   - **Compose.** Voer vanuit de bronmap van die release met de oorspronkelijke projectnaam `docker compose up --build --force-recreate --wait` uit. Zo worden beide images opnieuw gebouwd en wordt de herstelde sleutel opnieuw aangekoppeld.
+   - **Native.** Houd beide services gestopt. Bouw de binary en frontend vanuit de bronmap van de genoteerde release met de bouwopdrachten onder ‘Native installatie met systemd’. Installeer de binary als `/usr/local/bin/labpilot-server`. Verplaats de bestaande webmap naar een reservepad en installeer de inhoud van `frontend/build/` in een nieuwe, leesbare `/srv/labpilot/`. Installeer `deploy/labpilot.service` in `/etc/systemd/system/`. Herstel uit dezelfde release het LabPilot-siteblok in de actieve Caddy-configuratie. Behoud op een gedeelde host de globale opties en andere sites.
+
+     Voer daarna deze opdrachten achtereenvolgens uit. Ga na elke opdracht alleen verder als deze slaagt.
+
+     ```sh
+     sudo systemd-analyze verify /etc/systemd/system/labpilot.service
+     sudo caddy validate --config /etc/caddy/Caddyfile
+     sudo systemctl daemon-reload
+     sudo systemctl start labpilot caddy
+     ```
+
+5. Controleer de actieve backend- en frontendrelease volgens ‘Installatie controleren’. Controleer daarna health, inloggen en toegang tot bestaande providergegevens.
 
 ## Installatie controleren
 
 - Controleer bij een proefherstel van release A na een upgrade naar B dat de backend én de frontend weer bij A horen. Vergelijk voor beide containers de image-ID uit `docker inspect` met die van de image die voor de betreffende service uit A is gebouwd.
+- Voer bij dezelfde native herstelproef vanuit de bouwmap van A onderstaande controles uit. De eerste vergelijkt het draaiende proces met de gebouwde binary. De tweede vergelijkt de geïnstalleerde webmap met A, inclusief bestanden die alleen in B voorkomen. Vraag vervolgens via Caddy de startpagina en een daarin genoemd JavaScript-bestand op en vergelijk beide met A. Elke vergelijking moet slagen.
+
+  ```bash
+  sudo cmp target/release/labpilot-server "/proc/$(systemctl show -p MainPID --value labpilot.service)/exe"
+  diff -qr frontend/build /srv/labpilot
+  (set -o pipefail; curl -fsS http://127.0.0.1:8081/ | cmp frontend/build/index.html -)
+  asset=$(grep -oE '_app/immutable/[^" ]+\.js' frontend/build/index.html | head -n 1)
+  test -n "$asset" && (set -o pipefail; curl -fsS "http://127.0.0.1:8081/$asset" | cmp "frontend/build/$asset" -)
+  ```
+
 - Controleer op een gedeelde testhost vóór de installatie een bestaande site met een herkenbare respons. Vraag na de Caddy-herstart dezelfde URL op en controleer zowel die respons als de LabPilot-healthcheck. Herhaal deze controle na een upgrade.
 
 `bash deploy/test-compose.sh` bouwt de images en test met een eigen projectnaam, tijdelijke opslag, willekeurige sleutel en vrije loopbackpoort. De test controleert de frontend, health en versie, stopt de containers, controleert de afsluitmelding en vergelijkt de migratietijd na opnieuw aanmaken. Vereisten naast Docker zijn Bash, OpenSSL, curl, jq en Python 3. CI voert deze test en de systemd-unitcontrole uit. Lokaal zijn de unit met `systemd-analyze verify` en de Caddyfile met `caddy validate` gecontroleerd. De gebouwde frontend, een JavaScript-asset, de API en SIGTERM zijn samen getest met afzonderlijke native processen. Een koude kopie van een tijdelijke installatie is teruggezet en gecontroleerd door een bestaande sessie te hervatten en opnieuw in te loggen. De implementatieomgeving had geen Docker-daemon of draaiende systemd-systeemmanager. Een start bij het booten en volledig back-upherstel op een installatiehost zijn nog praktijktests.
