@@ -1,5 +1,6 @@
 pub mod auth;
 mod inventory;
+pub mod jobs;
 pub mod users;
 use axum::{
     extract::{MatchedPath, Request},
@@ -43,6 +44,9 @@ async fn version() -> Json<Version> {
     paths(
         health,
         version,
+        jobs::create,
+        jobs::details,
+        jobs::audit,
         auth::login,
         auth::me,
         auth::logout,

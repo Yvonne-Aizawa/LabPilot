@@ -100,6 +100,16 @@ pub fn routes(pool: SqlitePool, secure: bool) -> Router {
         ))
         .merge(protected(crate::inventory::reads(), Action::View))
         .merge(protected(crate::inventory::writes(), Action::ManageServers))
+        .merge(protected(
+            Router::new().route("/api/v1/jobs", post(crate::jobs::create)),
+            Action::QueueJob,
+        ))
+        .merge(protected(
+            Router::new()
+                .route("/api/v1/jobs/{id}", get(crate::jobs::details))
+                .route("/api/v1/audit-log", get(crate::jobs::audit)),
+            Action::View,
+        ))
         .merge(protected(users::routes(), Action::ManageUsers))
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::map_response(

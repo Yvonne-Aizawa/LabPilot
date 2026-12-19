@@ -50,6 +50,35 @@ async fn specification_describes_both_json_responses() {
 }
 
 #[tokio::test]
+async fn specification_identifies_operations_uniquely() {
+    let spec = json_body("/api/v1/openapi.json").await;
+    let paths = spec["paths"].as_object().unwrap();
+    for (path, method, expected) in [
+        ("/api/v1/jobs", "post", "createJob"),
+        ("/api/v1/jobs/{id}", "get", "getJob"),
+        ("/api/v1/users", "post", "create"),
+        ("/api/v1/users/{id}", "get", "details"),
+    ] {
+        assert_eq!(paths[path][method]["operationId"], expected);
+    }
+
+    let mut ids = std::collections::HashSet::new();
+    for (path, item) in paths {
+        for method in [
+            "get", "put", "post", "delete", "options", "head", "patch", "trace",
+        ] {
+            if let Some(operation) = item.get(method) {
+                let id = operation["operationId"].as_str().unwrap();
+                assert!(
+                    ids.insert(id),
+                    "duplicate operationId {id} at {method} {path}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn docs_use_local_specification() {
     let page = String::from_utf8(get("/docs", "text/html; charset=utf-8").await).unwrap();
     assert!(page.contains("href=\"/api/v1/openapi.json\""));

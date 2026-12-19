@@ -692,3 +692,394 @@ async fn inventory_retries_replay_creation_and_reject_stale_edits() {
         }
     }
 }
+
+#[tokio::test]
+async fn queue_authorization_execution_and_restart() {
+    use labpilot_providers::{Scenario, SimulatedProvider};
+    use labpilot_server::jobs::{recover, run_one};
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    sqlx::query("INSERT INTO users(username,password_hash,role) SELECT 'worker', password_hash, 'operator' FROM users")
+        .execute(&pool).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let cookie = login_cookie(&app, "worker", "secret").await;
+    let action = json!({"action":"check_health"});
+    for (session, csrf, expected) in [("", true, 401), (&cookie, false, 403)] {
+        assert_eq!(
+            api(&app, "POST", "jobs", csrf, session, action.clone())
+                .await
+                .status(),
+            expected
+        );
+    }
+    for id in 1..=4 {
+        let response = api(&app, "POST", "jobs", true, &cookie, action.clone()).await;
+        assert_eq!(response.status(), 202);
+        let job: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(job["id"], id);
+        assert_eq!(job["status"], "queued");
+        if id == 1 {
+            let provider = SimulatedProvider::new(Scenario::Success);
+            let (a, b) = tokio::join!(run_one(&pool, &provider), run_one(&pool, &provider));
+            assert_ne!(a.unwrap(), b.unwrap());
+        }
+    }
+    assert!(
+        run_one(&pool, &SimulatedProvider::new(Scenario::ActionFailed))
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE jobs SET status='running',started_at=unixepoch() WHERE id=3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET role='viewer' WHERE id=2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(app);
+    pool.close().await;
+    let pool = labpilot_database::open(&url).await.unwrap();
+    recover(&pool).await.unwrap();
+    recover(&pool).await.unwrap();
+    let app = routes(pool.clone(), false);
+    assert_eq!(
+        api(&app, "POST", "jobs", true, &cookie, action)
+            .await
+            .status(),
+        403
+    );
+    for (id, status, error) in [
+        (1, "succeeded", None),
+        (2, "failed", Some("action_failed")),
+        (3, "failed", Some("interrupted")),
+        (4, "queued", None),
+    ] {
+        let path = format!("jobs/{id}");
+        assert_eq!(
+            api(&app, "GET", &path, false, "", json!(null))
+                .await
+                .status(),
+            401
+        );
+        let response = api(&app, "GET", &path, false, &cookie, json!(null)).await;
+        assert_eq!(response.status(), 200);
+        let job: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(job["status"], status);
+        assert_eq!(job["error"], json!(error));
+        assert_eq!(job["finished_at"].is_number(), status != "queued");
+    }
+    assert_eq!(
+        api(&app, "GET", "audit-log", false, "", json!(null))
+            .await
+            .status(),
+        401
+    );
+    let response = api(&app, "GET", "audit-log", false, &cookie, json!(null)).await;
+    assert_eq!(response.status(), 200);
+    let audit: Vec<serde_json::Value> =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(audit.len(), 7);
+    for entry in &audit {
+        assert_eq!(entry["requester_id"], 2);
+        assert_eq!(entry["action"], "check_health");
+    }
+    for (id, result) in [(1, "healthy"), (2, "action_failed"), (3, "interrupted")] {
+        assert!(audit
+            .iter()
+            .any(|entry| entry["job_id"] == id && entry["result"] == result));
+    }
+    let provider = SimulatedProvider::new(Scenario::Success);
+    assert!(run_one(&pool, &provider).await.unwrap());
+    assert!(!run_one(&pool, &provider).await.unwrap());
+}
+
+#[tokio::test]
+async fn terminal_write_retries_without_repeating_provider_action() {
+    use labpilot_core::{ActionResult, HostStatus, ManagementAction, Provider, ProviderError};
+    use sqlx::sqlite::SqliteConnectOptions;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
+    use tokio::time::timeout;
+
+    struct PausedProvider {
+        calls: AtomicUsize,
+        started: Notify,
+        resume: Notify,
+        outcome: Result<ActionResult, ProviderError>,
+    }
+
+    impl Provider for PausedProvider {
+        async fn status(&self) -> Result<HostStatus, ProviderError> {
+            unreachable!()
+        }
+
+        async fn execute(&self, _: ManagementAction) -> Result<ActionResult, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.started.notify_one();
+            self.resume.notified().await;
+            self.outcome
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let worker_pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            url.parse::<SqliteConnectOptions>()
+                .unwrap()
+                .busy_timeout(Duration::ZERO),
+        )
+        .await
+        .unwrap();
+
+    // Inject a single extended SQLite I/O error from inside the terminal audit insert.
+    static SYNC_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn fail_first_sync(
+        ctx: *mut libsqlite3_sys::sqlite3_context,
+        _: std::ffi::c_int,
+        _: *mut *mut libsqlite3_sys::sqlite3_value,
+    ) {
+        if SYNC_ATTEMPTS.fetch_add(1, Ordering::SeqCst) == 0 {
+            // SQLite supplies a valid context for the duration of this callback.
+            unsafe {
+                libsqlite3_sys::sqlite3_result_error_code(ctx, libsqlite3_sys::SQLITE_IOERR_FSYNC)
+            };
+        }
+    }
+
+    enum Failure {
+        Io,
+        Full,
+        Locked,
+        LockedThroughShutdown,
+    }
+    use Failure::*;
+    for (failure, outcome, status, audit) in [
+        (
+            LockedThroughShutdown,
+            Ok(ActionResult::Healthy),
+            "failed",
+            "interrupted",
+        ),
+        (Locked, Ok(ActionResult::Healthy), "succeeded", "healthy"),
+        (
+            Locked,
+            Err(ProviderError::ActionFailed),
+            "failed",
+            "action_failed",
+        ),
+        (
+            Locked,
+            Err(ProviderError::Unreachable),
+            "failed",
+            "unreachable",
+        ),
+        (Io, Ok(ActionResult::Healthy), "succeeded", "healthy"),
+        (Full, Ok(ActionResult::Healthy), "succeeded", "healthy"),
+    ] {
+        let id = sqlx::query("INSERT INTO jobs(requester_id, action) VALUES (1,'check_health')")
+            .execute(&pool)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+        let provider = std::sync::Arc::new(PausedProvider {
+            calls: AtomicUsize::new(0),
+            started: Notify::new(),
+            resume: Notify::new(),
+            outcome,
+        });
+        let mut work = tokio::spawn({
+            let provider = provider.clone();
+            let pool = worker_pool.clone();
+            async move {
+                assert!(labpilot_server::jobs::run_one(&pool, provider.as_ref())
+                    .await
+                    .unwrap());
+            }
+        });
+        tokio::select! {
+            result = &mut work => panic!("worker ended before provider execution: {result:?}"),
+            () = provider.started.notified() => {}
+        }
+        let lock = if matches!(failure, Io) {
+            let mut conn = worker_pool.acquire().await.unwrap();
+            {
+                let mut handle = conn.lock_handle().await.unwrap();
+                // The handle lock excludes the SQLx worker during registration.
+                let rc = unsafe {
+                    libsqlite3_sys::sqlite3_create_function_v2(
+                        handle.as_raw_handle().as_ptr(),
+                        c"fail_first_sync".as_ptr(),
+                        0,
+                        libsqlite3_sys::SQLITE_UTF8,
+                        std::ptr::null_mut(),
+                        Some(fail_first_sync),
+                        None,
+                        None,
+                        None,
+                    )
+                };
+                assert_eq!(rc, libsqlite3_sys::SQLITE_OK);
+            }
+            sqlx::query("CREATE TEMP TRIGGER fail_sync AFTER INSERT ON job_audit BEGIN SELECT fail_first_sync(); END")
+                .execute(&mut *conn).await.unwrap();
+            None
+        } else if matches!(failure, Full) {
+            // Force an audit insert to need more pages than the writer can allocate.
+            sqlx::query("CREATE TABLE padding(data BLOB)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "CREATE TRIGGER grow_audit AFTER INSERT ON job_audit BEGIN
+                         INSERT INTO padding VALUES (zeroblob(1048576)); END",
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query("PRAGMA max_page_count=1")
+                .execute(&worker_pool)
+                .await
+                .unwrap();
+            None
+        } else {
+            let mut lock = pool.begin().await.unwrap();
+            sqlx::query("UPDATE jobs SET action=action WHERE id=?")
+                .bind(id)
+                .execute(&mut *lock)
+                .await
+                .unwrap();
+            Some(lock)
+        };
+        provider.resume.notify_one();
+        if !matches!(failure, Io) {
+            assert!(timeout(Duration::from_millis(150), &mut work)
+                .await
+                .is_err());
+        }
+        if matches!(failure, LockedThroughShutdown) {
+            let worker = work.abort_handle();
+            timeout(
+                Duration::from_secs(2),
+                labpilot_server::jobs::finish_worker(work, Duration::from_millis(50)),
+            )
+            .await
+            .unwrap();
+            assert!(worker.is_finished());
+            lock.unwrap().rollback().await.unwrap();
+            labpilot_server::jobs::recover(&pool).await.unwrap();
+            provider.resume.notify_one();
+            assert!(!labpilot_server::jobs::run_one(&pool, provider.as_ref())
+                .await
+                .unwrap());
+        } else {
+            if let Some(lock) = lock {
+                lock.rollback().await.unwrap();
+            } else if matches!(failure, Full) {
+                sqlx::query("PRAGMA max_page_count=1073741823")
+                    .execute(&worker_pool)
+                    .await
+                    .unwrap();
+            }
+            labpilot_server::jobs::finish_worker(work, Duration::from_secs(5)).await;
+        }
+        if matches!(failure, Io) {
+            assert_eq!(SYNC_ATTEMPTS.load(Ordering::SeqCst), 2);
+            sqlx::query("DROP TRIGGER temp.fail_sync")
+                .execute(&worker_pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+        let saved: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id=?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(saved, status);
+        let entries: Vec<String> =
+            sqlx::query_scalar("SELECT result FROM job_audit WHERE job_id=? ORDER BY id")
+                .bind(id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(entries, ["queued", audit]);
+    }
+}
+
+#[tokio::test]
+async fn failed_job_commits_prevent_acceptance_and_execution() {
+    use labpilot_core::{ActionResult, HostStatus, ManagementAction, Provider, ProviderError};
+    use labpilot_server::jobs::run_one;
+    use sqlx::Executor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingProvider(AtomicUsize);
+
+    impl Provider for CountingProvider {
+        async fn status(&self) -> Result<HostStatus, ProviderError> {
+            unreachable!()
+        }
+
+        async fn execute(&self, _: ManagementAction) -> Result<ActionResult, ProviderError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(ActionResult::Healthy)
+        }
+    }
+
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let cookie = login_cookie(&app, "admin", "secret").await;
+    let action = json!({"action":"check_health"});
+
+    // The trigger succeeds during the write. SQLite checks the missing user at commit.
+    pool.execute("CREATE TABLE commit_fault(user_id INTEGER REFERENCES users(id) DEFERRABLE INITIALLY DEFERRED)").await.unwrap();
+    pool.execute("CREATE TRIGGER reject_enqueue AFTER INSERT ON jobs BEGIN INSERT INTO commit_fault VALUES (-1); END").await.unwrap();
+    assert_eq!(
+        api(&app, "POST", "jobs", true, &cookie, action.clone())
+            .await
+            .status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let counts: (i64, i64) =
+        sqlx::query_as("SELECT (SELECT COUNT(*) FROM jobs), (SELECT COUNT(*) FROM job_audit)")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(counts, (0, 0));
+
+    pool.execute("DROP TRIGGER reject_enqueue").await.unwrap();
+    assert_eq!(
+        api(&app, "POST", "jobs", true, &cookie, action)
+            .await
+            .status(),
+        StatusCode::ACCEPTED
+    );
+    pool.execute("CREATE TRIGGER reject_claim AFTER UPDATE OF status ON jobs WHEN NEW.status='running' BEGIN INSERT INTO commit_fault VALUES (-1); END").await.unwrap();
+    let provider = CountingProvider(AtomicUsize::new(0));
+    let err = run_one(&pool, &provider).await.unwrap_err();
+    assert!(err.as_database_error().unwrap().is_foreign_key_violation());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+    let saved: (String, Option<i64>) = sqlx::query_as("SELECT status, started_at FROM jobs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, ("queued".into(), None));
+
+    pool.execute("DROP TRIGGER reject_claim").await.unwrap();
+    assert!(run_one(&pool, &provider).await.unwrap());
+    assert!(!run_one(&pool, &provider).await.unwrap());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+}

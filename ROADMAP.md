@@ -32,7 +32,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 - [x] Implementeer authenticatie, gebruikersbeheer en autorisatie voor beheeracties.
 - [x] Versleutel toegangsgegevens en houd sleutels en tokens buiten de logs.
 - [x] Definieer een provider-interface en een gesimuleerde provider.
-- [ ] Maak een wachtrij voor achtergrondtaken met status, foutmelding en auditlog.
+- [x] Maak een wachtrij voor achtergrondtaken met status, foutmelding en auditlog.
 - [ ] Ondersteun installatie via Docker Compose en als systemd-service.
 - [x] Automatiseer builds en tests met GitHub Actions.
 
