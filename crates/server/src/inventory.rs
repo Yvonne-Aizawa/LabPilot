@@ -1,5 +1,4 @@
 use crate::auth::{Auth, INTERNAL};
-use axum::response::ErrorResponse;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -7,7 +6,6 @@ use axum::{
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use utoipa::ToSchema;
 
 pub(crate) fn reads() -> Router<Auth> {
@@ -43,61 +41,6 @@ fn db_error(error: sqlx::Error) -> StatusCode {
     }
 }
 
-async fn create_once<'q, T>(
-    pool: &sqlx::SqlitePool,
-    collection: &'static str,
-    key: Option<&str>,
-    fields: impl Serialize,
-    record_id: impl FnOnce(&T) -> i64,
-    insert: sqlx::query::QueryAs<'q, sqlx::Sqlite, T, sqlx::sqlite::SqliteArguments<'q>>,
-) -> Result<(StatusCode, Json<T>), ErrorResponse>
-where
-    T: Serialize + Send + Unpin + for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
-{
-    let Some(key) = key else {
-        return Ok((
-            StatusCode::CREATED,
-            Json(insert.fetch_one(pool).await.map_err(db_error)?),
-        ));
-    };
-    if key.is_empty() || key.len() > 128 {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
-    }
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
-    sqlx::query("DELETE FROM inventory_create_receipts WHERE expires_at <= unixepoch()")
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
-    let fingerprint = Sha256::digest(serde_json::to_vec(&fields).map_err(|_| INTERNAL)?).to_vec();
-    let receipt: Option<(i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT record_id, fingerprint FROM inventory_create_receipts WHERE collection=? AND request_id=?",
-    )
-    .bind(collection)
-    .bind(key)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(db_error)?;
-    let row = if let Some((id, original)) = receipt {
-        if fingerprint != original {
-            return Err((StatusCode::CONFLICT, "request_id_conflict").into());
-        }
-        sqlx::query_as(&format!("SELECT * FROM {collection} WHERE id=?"))
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db_error)?
-            .ok_or(StatusCode::GONE)?
-    } else {
-        let row = insert.fetch_one(&mut *tx).await.map_err(db_error)?;
-        sqlx::query("INSERT INTO inventory_create_receipts (collection, request_id, record_id, fingerprint) VALUES (?, ?, ?, ?)")
-            .bind(collection).bind(key).bind(record_id(&row)).bind(fingerprint)
-            .execute(&mut *tx).await.map_err(db_error)?;
-        row
-    };
-    tx.commit().await.map_err(db_error)?;
-    Ok((StatusCode::CREATED, Json(row)))
-}
-
 fn valid_fields(name: &str, labels: &str, notes: &str) -> bool {
     !name.trim().is_empty()
         && !name.contains(['\0', '\r', '\n'])
@@ -128,8 +71,6 @@ macro_rules! inventory_inputs {
         pub(crate) struct $create {
             #[serde(rename = "revision")]
             _revision: Option<i64>,
-            /// Gedurende 24 uur na aanmaak geeft dezelfde sleutel bij dezelfde invoer het actuele record terug. Daarna kan de sleutel een nieuw record aanmaken.
-            request_id: Option<String>,
             $($fields)*
         }
 
@@ -139,8 +80,6 @@ macro_rules! inventory_inputs {
             /// Revisie van het geopende record.
             #[schema(required = true, value_type = i64)]
             revision: Option<i64>,
-            #[serde(rename = "request_id")]
-            _request_id: Option<String>,
             $($fields)*
         }
     };
@@ -214,9 +153,7 @@ pub(crate) async fn get_location(
     params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     request_body=LocationInput,
     responses(
-        (status=410,description="Het eerder aangemaakte record is verwijderd"),
         (status=201,description="Geslaagd",body=Location),
-        (status=409,description="request_id_conflict: de aanvraagsleutel is al gebruikt met andere gegevens",body=String),
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
         (status=422,description="Ongeldige inventarisvelden"),
@@ -225,22 +162,19 @@ pub(crate) async fn get_location(
 pub(crate) async fn create_location(
     State(state): State<Auth>,
     Json(input): Json<LocationInput>,
-) -> Result<(StatusCode, Json<Location>), ErrorResponse> {
+) -> Result<(StatusCode, Json<Location>), StatusCode> {
     if !valid_fields(&input.name, &input.labels, &input.notes) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    create_once(
-        &state.pool,
-        "locations",
-        input.request_id.as_deref(),
-        (input.name.trim(), &input.labels, &input.notes),
-        |row: &Location| row.id,
+    let row =
         sqlx::query_as("INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *")
             .bind(input.name.trim())
             .bind(&input.labels)
-            .bind(&input.notes),
-    )
-    .await
+            .bind(&input.notes)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(db_error)?;
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 #[utoipa::path(
@@ -438,18 +372,17 @@ pub(crate) async fn get_device(
     params(("labpilot_session"=String,Cookie),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     request_body=DeviceInput,
     responses(
-        (status=410,description="Het eerder aangemaakte record is verwijderd"),
         (status=201,description="Geslaagd",body=Device),
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
         (status=422,description="Ongeldige inventarisvelden"),
-        (status=409,description="Onbekende locatie (lege respons) of aanvraagsleutel gebruikt met andere gegevens (request_id_conflict)",body=String),
+        (status=409,description="De gekozen locatie bestaat niet meer"),
     )
 )]
 pub(crate) async fn create_device(
     State(state): State<Auth>,
     Json(input): Json<DeviceInput>,
-) -> Result<(StatusCode, Json<Device>), ErrorResponse> {
+) -> Result<(StatusCode, Json<Device>), StatusCode> {
     validate_device(
         &input.name,
         &input.labels,
@@ -458,31 +391,20 @@ pub(crate) async fn create_device(
         &input.hostname,
         &input.ip,
     )?;
-    create_once(
-        &state.pool,
-        "devices",
-        input.request_id.as_deref(),
-        (
-            input.name.trim(),
-            &input.labels,
-            &input.notes,
-            input.location_id,
-            &input.hostname,
-            &input.ip,
-        ),
-        |row: &Device| row.id,
-        sqlx::query_as(
-            "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
+    let row = sqlx::query_as(
+        "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
-        )
-        .bind(input.name.trim())
-        .bind(&input.labels)
-        .bind(&input.notes)
-        .bind(input.location_id)
-        .bind(&input.hostname)
-        .bind(&input.ip),
     )
+    .bind(input.name.trim())
+    .bind(&input.labels)
+    .bind(&input.notes)
+    .bind(input.location_id)
+    .bind(&input.hostname)
+    .bind(&input.ip)
+    .fetch_one(&state.pool)
     .await
+    .map_err(db_error)?;
+    Ok((StatusCode::CREATED, Json(row)))
 }
 
 #[utoipa::path(
