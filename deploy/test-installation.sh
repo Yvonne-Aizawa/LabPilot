@@ -109,13 +109,33 @@ done
 # Apply the documented block to two distinct frontend build trees.
 sed -e "s|/srv/labpilot|$tmp/labpilot|g" \
     -e "s|/usr/local/bin/labpilot-server|$tmp/server|g" "$tmp/build-install" > "$tmp/local-install"
-printf '#!/bin/sh\nexec "$@"\n' > "$tmp/bin/sudo"
+cat > "$tmp/bin/sudo" <<'STUB'
+#!/bin/sh
+case "${failure:-}:$1" in
+    copy:cp) cp frontend/build/index.html "$4/" && exit 42 ;;
+    permissions:chmod) exit 42 ;;
+    publish:mv)
+        if [ "$4" = "$HOME/labpilot" ] && [ -f "$3/_app/immutable/new.js" ]; then
+            exit 42
+        fi ;;
+esac
+exec "$@"
+STUB
 export rust_status=0 frontend_status=0
 mkdir -p frontend/build/_app/immutable
 echo A > frontend/build/_app/immutable/old.js
 sh "$tmp/local-install"
 diff -qr frontend/build "$tmp/labpilot"
+cp -R frontend/build "$tmp/release-a"
 mv frontend/build/_app/immutable/{old,new}.js
 echo B > frontend/build/index.html
+for failure in copy permissions publish; do
+    status=0
+    failure="$failure" sh "$tmp/local-install" || status=$?
+    test "$status" = 42
+    diff -qr "$tmp/release-a" "$tmp/labpilot"
+    if compgen -G "$tmp/labpilot-nieuw.*" > /dev/null; then exit 1; fi
+done
 sh "$tmp/local-install"
 diff -qr frontend/build "$tmp/labpilot"
+diff -qr "$tmp/release-a" "$tmp"/labpilot-vorige.*/labpilot

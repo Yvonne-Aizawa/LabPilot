@@ -31,13 +31,24 @@ Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief ser
   bash .propr/cargo.sh build --release --locked -p labpilot-server
   (cd frontend && npm ci --engine-strict && npm run build)
   sudo install -m 0755 target/release/labpilot-server /usr/local/bin/labpilot-server
+  staging=$(sudo mktemp -d /srv/labpilot-nieuw.XXXXXXXX)
+  trap 'sudo rm -rf -- "$staging"' EXIT
+  sudo cp -R frontend/build/. "$staging/"
+  sudo chmod -R a+rX "$staging"
+  reserve=
   if [ -e /srv/labpilot ] || [ -L /srv/labpilot ]; then
     reserve=$(sudo mktemp -d /srv/labpilot-vorige.XXXXXXXX)
     sudo mv -T /srv/labpilot "$reserve/labpilot"
   fi
-  sudo install -d -m 0755 /srv/labpilot
-  sudo cp -R frontend/build/. /srv/labpilot/
-  sudo chmod -R a+rX /srv/labpilot
+  sudo mv -T "$staging" /srv/labpilot || {
+    status=$?
+    if [ -n "$reserve" ]; then
+      sudo mv -T "$reserve/labpilot" /srv/labpilot
+      sudo rmdir "$reserve"
+    fi
+    exit "$status"
+  }
+  trap - EXIT
 )
 ```
 
