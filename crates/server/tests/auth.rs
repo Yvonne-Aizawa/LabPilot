@@ -618,59 +618,23 @@ async fn inventory_crud_and_permissions() {
 }
 
 #[tokio::test]
-async fn inventory_retries_reconcile_within_window_and_reject_stale_edits() {
+async fn inventory_rejects_stale_edits_and_deletes() {
     let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
     init_admin(&pool, "admin", "secret".into()).await.unwrap();
     let app = routes(pool.clone(), false)
         .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
     let admin = login_cookie(&app, "admin", "secret").await;
     for (collection, create) in [
-        ("locations", json!({"request_id":"draft","name":"Lab"})),
+        ("locations", json!({"name":"Lab"})),
         (
             "devices",
-            json!({"request_id":"draft","name":"NAS","location_id":1,"hostname":"nas.lab"}),
+            json!({"name":"NAS","location_id":1,"hostname":"nas.lab"}),
         ),
     ] {
         let path = format!("{collection}/1");
-        let post = || api(&app, "POST", collection, true, &admin, create.clone());
-        let (first, retry) = tokio::join!(post(), post());
-        assert_eq!(first.status(), 201);
-        assert_eq!(retry.status(), 201);
-        let receipt = to_bytes(first.into_body(), 2048).await.unwrap();
-        assert_eq!(to_bytes(retry.into_body(), 2048).await.unwrap(), receipt);
-        let mut normalized = create.clone();
-        normalized["name"] = json!(format!(" {} ", create["name"].as_str().unwrap()));
-        let same = api(&app, "POST", collection, true, &admin, normalized).await;
-        assert_eq!(same.status(), 201);
-        assert_eq!(to_bytes(same.into_body(), 2048).await.unwrap(), receipt);
-        for (field, value) in [
-            ("name", json!("Different")),
-            ("notes", json!("Rack")),
-            ("labels", json!("Lab")),
-            ("location_id", json!(2)),
-            ("hostname", json!("other.lab")),
-            ("ip", json!("192.0.2.1")),
-        ] {
-            if collection == "locations" && matches!(field, "location_id" | "hostname" | "ip") {
-                continue;
-            }
-            let mut mismatch = create.clone();
-            mismatch[field] = value;
-            let response = api(&app, "POST", collection, true, &admin, mismatch).await;
-            assert_eq!(response.status(), 409, "{collection}.{field}");
-            assert_eq!(
-                to_bytes(response.into_body(), 2048).await.unwrap(),
-                "request_id_conflict"
-            );
-        }
-        let mut separate = create.clone();
-        separate["request_id"] = json!("another draft");
-        let separate = api(&app, "POST", collection, true, &admin, separate).await;
-        let row: serde_json::Value =
-            serde_json::from_slice(&to_bytes(separate.into_body(), 2048).await.unwrap()).unwrap();
-        assert_eq!(row["id"], 2);
-        let mut edit = create.clone();
-        edit.as_object_mut().unwrap().remove("request_id");
+        let created = api(&app, "POST", collection, true, &admin, create.clone()).await;
+        assert_eq!(created.status(), 201);
+        let mut edit = create;
         assert_eq!(
             api(&app, "PUT", &path, true, &admin, edit.clone())
                 .await
@@ -680,7 +644,7 @@ async fn inventory_retries_reconcile_within_window_and_reject_stale_edits() {
         edit["revision"] = json!(1);
         let mut winner = edit.clone();
         if collection == "devices" {
-            winner["location_id"] = json!(2);
+            winner["hostname"] = json!("new.lab");
         } else {
             winner["name"] = json!("Studio");
         }
@@ -716,68 +680,8 @@ async fn inventory_retries_reconcile_within_window_and_reject_stale_edits() {
         assert_eq!(row["name"], winner["name"]);
         assert_eq!(row["location_id"], winner["location_id"]);
         assert_eq!(row["notes"], "");
-        let retry = to_bytes(post().await.into_body(), 2048).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&retry).unwrap(),
-            row
-        );
-    }
-    assert_eq!(
-        api(
-            &app,
-            "DELETE",
-            "devices/2?revision=1",
-            true,
-            &admin,
-            json!(null)
-        )
-        .await
-        .status(),
-        204
-    );
-    for (collection, create) in [
-        (
-            "devices",
-            json!({"request_id":"draft","name":"NAS","location_id":1,"hostname":"nas.lab"}),
-        ),
-        ("locations", json!({"request_id":"draft","name":"Lab"})),
-    ] {
-        let path = format!("{collection}/1?revision=2");
-        assert_eq!(
-            api(&app, "DELETE", &path, true, &admin, json!(null))
-                .await
-                .status(),
-            204
-        );
-        let list = || api(&app, "GET", collection, false, &admin, json!(null));
-        let current = list().await;
-        assert_eq!(current.status(), 200);
-        let before = to_bytes(current.into_body(), 2048).await.unwrap();
-        assert_eq!(
-            api(&app, "POST", collection, true, &admin, create.clone())
-                .await
-                .status(),
-            410
-        );
-        assert_eq!(
-            to_bytes(list().await.into_body(), 2048).await.unwrap(),
-            before
-        );
-        sqlx::query("UPDATE inventory_create_receipts SET expires_at=unixepoch() WHERE collection=? AND request_id='draft'")
-            .bind(collection).execute(&pool).await.unwrap();
-        let created = api(&app, "POST", collection, true, &admin, create).await;
-        assert_eq!(created.status(), 201);
         if collection == "devices" {
-            let device: serde_json::Value =
-                serde_json::from_slice(&to_bytes(created.into_body(), 2048).await.unwrap())
-                    .unwrap();
-            let path = format!("devices/{}?revision=1", device["id"]);
-            assert_eq!(
-                api(&app, "DELETE", &path, true, &admin, json!(null))
-                    .await
-                    .status(),
-                204
-            );
+            assert_eq!(row["hostname"], winner["hostname"]);
         }
     }
 }

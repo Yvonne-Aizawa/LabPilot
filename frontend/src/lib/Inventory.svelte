@@ -16,8 +16,6 @@
   let name = $state(''), labels = $state(''), notes = $state('');
   let hostname = $state(''), ip = $state(''), location_id = $state<number>();
   let baseline = $state<Location | Device>();
-  let requestId: string | undefined;
-  let retryUntil = 0;
   let reviewing = $state(false);
   let uncertain = $state(false);
   let stale = $state(false);
@@ -80,17 +78,12 @@
   }
   onMount(() => { void load(); });
 
-  function newRequestId() {
-    return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-  }
-
   async function edit(kind: Collection, row?: Location | Device) {
     reviewing = false;
     uncertain = false;
     form = kind;
     id = row?.id;
     baseline = row;
-    requestId = row ? undefined : newRequestId();
     name = row?.name ?? '';
     labels = row?.labels ?? '';
     notes = row?.notes ?? '';
@@ -108,9 +101,10 @@
   }
 
   async function cancel() {
-    const reloadNeeded = missingItem || refreshNeeded || stale || uncertain;
+    const reloadNeeded = missingItem || refreshNeeded || stale;
     stale = false;
     form = undefined;
+    uncertain = false;
     refreshNeeded = false;
     error = '';
     missingItem = false;
@@ -123,7 +117,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!admin || !form || busy || missingItem || stale) return;
+    if (!admin || !form || busy || !loaded || uncertain || missingItem || stale) return;
     if (!name.trim() || name.includes('\0')) {
       error = 'Vul een geldige naam in.';
       nameField?.focus();
@@ -133,12 +127,7 @@
       error = 'Vul een hostnaam of IP-adres in.';
       return;
     }
-    if (uncertain && Date.now() >= retryUntil) {
-      error = 'De termijn voor opnieuw proberen is verstreken. Annuleer en controleer de inventaris voordat je opnieuw aanmaakt.';
-      return;
-    }
-    if (!uncertain) retryUntil = Date.now() + 24 * 60 * 60 * 1000;
-    const fields = { revision: baseline?.revision, request_id: requestId, name: name.trim(), labels, notes };
+    const fields = { revision: baseline?.revision, name: name.trim(), labels, notes };
     busy = true;
     try {
       await client.mutate(form, id, form === 'locations' ? fields : { ...fields, hostname: hostname.trim(), ip: ip.trim(), location_id: location_id! });
@@ -148,30 +137,21 @@
       if (form && id !== undefined && e instanceof HttpError && e.status === 404) {
         missingItem = true;
         error = missingMessage(form) + ' Annuleer om de inventaris opnieuw te laden.';
-      } else if (id === undefined && e instanceof HttpError && e.status === 409 && e.code === 'request_id_conflict') {
-        requestId = newRequestId();
-        uncertain = false;
-        error = 'Deze aanvraagsleutel is al gebruikt voor andere gegevens. Klik op Opslaan om dit concept met een nieuwe sleutel aan te maken.';
-      } else if (id === undefined && e instanceof HttpError && e.status === 410) {
-        form = undefined;
-        await load();
-        if (loaded) error = 'Het eerder aangemaakte record is verwijderd.';
       } else if (baseline && e instanceof HttpError && e.status === 412) {
         stale = true;
         error = 'Een andere beheerder heeft dit record gewijzigd. Vernieuw de gegevens om je concept te vergelijken.';
       } else if (form === 'devices' && e instanceof HttpError && e.status === 409) {
-        uncertain = false;
         location_id = undefined;
         error = 'De gekozen locatie bestaat niet meer. Vernieuw de locaties en kies een andere locatie.';
         refreshNeeded = true;
       } else if (e instanceof HttpError && e.status === 422) {
         error = form === 'devices' ? 'Controleer de hostnaam en het IP-adres.' : 'Controleer de naam, labels en notities.';
+      } else if (ambiguous(e) && id === undefined) {
+        uncertain = true;
+        await load();
       } else {
-        if (ambiguous(e)) {
-          if (id === undefined) uncertain = true;
-          else stale = true;
-        }
-        error = report(e) + (uncertain ? ' Klik opnieuw op Opslaan om dezelfde aanmaak te bevestigen.' : '');
+        if (ambiguous(e)) stale = true;
+        error = report(e);
       }
     } finally { busy = false; }
   }
@@ -203,7 +183,7 @@
 {#if error}<p role="alert">{error}</p>{/if}
 {#if loading || (!admin && form && busy)}<p role="status">Inventaris laden…</p>
 {:else if !loaded}<button onclick={load}>Inventaris opnieuw laden</button>
-{:else if admin && form}
+{:else if admin && form && !uncertain}
   <form onsubmit={save}>
     <h3>{form === 'locations' ? 'Locatie' : 'Apparaat'} {id ? 'wijzigen' : 'toevoegen'}</h3>
     <fieldset disabled={busy}>
@@ -215,23 +195,29 @@
           {/if}
         </details>
       {/if}
-      <label>Naam<input disabled={uncertain} bind:this={nameField} bind:value={name} maxlength="120" required /></label>
+      <label>Naam<input bind:this={nameField} bind:value={name} maxlength="120" required /></label>
       {#if form === 'devices'}
-        <label>Locatie<select disabled={uncertain} bind:value={location_id} required><option value={undefined} disabled>Kies een locatie</option>{#each locations as loc (loc.id)}<option value={loc.id}>{locationLabel(loc)}</option>{/each}</select></label>
+        <label>Locatie<select bind:value={location_id} required><option value={undefined} disabled>Kies een locatie</option>{#each locations as loc (loc.id)}<option value={loc.id}>{locationLabel(loc)}</option>{/each}</select></label>
         {#if refreshNeeded}<button type="button" onclick={load}>Locaties vernieuwen</button>{/if}
         <p>Vul een hostnaam, een IP-adres of beide in.</p>
-        <label>Hostnaam<input disabled={uncertain} bind:value={hostname} maxlength="254" /></label>
-        <label>IP-adres<input disabled={uncertain} bind:value={ip} maxlength="45" /></label>
+        <label>Hostnaam<input bind:value={hostname} maxlength="254" /></label>
+        <label>IP-adres<input bind:value={ip} maxlength="45" /></label>
       {/if}
-      <label>Labels (kommagescheiden)<input disabled={uncertain} bind:value={labels} maxlength="500" /></label>
-      <label>Notities<textarea disabled={uncertain} bind:value={notes} maxlength="2000"></textarea></label>
+      <label>Labels (kommagescheiden)<input bind:value={labels} maxlength="500" /></label>
+      <label>Notities<textarea bind:value={notes} maxlength="2000"></textarea></label>
       {#if stale}<button type="button" onclick={load}>Gegevens vernieuwen</button>{/if}
       <div class="actions"><button class="primary" disabled={stale || missingItem || (form === 'devices' && (refreshNeeded || !location_id))}>Opslaan</button><button type="button" onclick={cancel}>Annuleren</button></div>
     </fieldset>
   </form>
 {:else}
   {#if refreshNeeded}<button disabled={busy} onclick={load}>Inventaris vernieuwen</button>{/if}
-  {#if admin}
+  {#if admin && uncertain && form}
+    <p role="status">De uitkomst van de aanmaak is onbekend. Controleer hieronder of “{name}” al in de inventaris staat.</p>
+    <div class="actions">
+      <button onclick={cancel}>Controle afgerond</button>
+      <button onclick={() => { uncertain = false; }}>Record ontbreekt — nieuwe aanmaak starten</button>
+    </div>
+  {:else if admin}
     <div class="actions"><button class="primary" disabled={busy} onclick={() => edit('locations')}>Locatie toevoegen</button>
       {#if locations.length}<button disabled={busy} onclick={() => edit('devices')}>Apparaat toevoegen</button>{/if}
     </div>
@@ -243,7 +229,7 @@
       <h3>{locationLabel(loc)}</h3>
       {#if loc.labels}<small>{loc.labels}</small>{/if}
       {#if loc.notes}<p>{loc.notes}</p>{/if}
-      {#if admin}<div class="actions"><button disabled={busy} onclick={() => edit('locations', loc)}>Locatie wijzigen</button>
+      {#if admin && !uncertain}<div class="actions"><button disabled={busy} onclick={() => edit('locations', loc)}>Locatie wijzigen</button>
         {#if !members.length}<button disabled={busy} onclick={() => remove('locations', loc)}>Locatie verwijderen</button>{/if}</div>{/if}
       {#each members as device (device.id)}
         <div class="device">
@@ -251,7 +237,7 @@
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}
-          {#if admin}<div class="actions"><button disabled={busy} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>
+          {#if admin && !uncertain}<div class="actions"><button disabled={busy} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>
             <button disabled={busy} onclick={() => remove('devices', device)}>Apparaat verwijderen</button></div>{/if}
         </div>
       {:else}<p>Nog geen apparaten op deze locatie.</p>{/each}

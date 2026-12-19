@@ -9,11 +9,9 @@ export type Collection = 'locations' | 'devices';
 
 export class HttpError extends Error {
   status: number;
-  readonly code: string;
-  constructor(status: number, code = '') {
+  constructor(status: number) {
     super(`Het verzoek is mislukt (HTTP ${status}).`);
     this.status = status;
-    this.code = code;
   }
 }
 
@@ -29,8 +27,7 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
         throw new Error('Controleer of de server draait en probeer het opnieuw.');
       }
       if (!response.ok) {
-        const code = response.status === 409 && options.method === 'POST' ? await response.text() : '';
-        throw new HttpError(response.status, code);
+        throw new HttpError(response.status);
       }
       if (empty) {
         if (response.status !== 204) throw new Error('Onverwacht antwoord van de server.');
@@ -75,7 +72,7 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
         method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
       }, true);
     },
-    async mutate(collection: Collection, id: number | undefined, data: (Omit<Location, 'id' | 'revision'> | Omit<Device, 'id' | 'revision'>) & { revision?: number; request_id?: string }) {
+    async mutate(collection: Collection, id: number | undefined, data: (Omit<Location, 'id' | 'revision'> | Omit<Device, 'id' | 'revision'>) & { revision?: number }) {
       const row = await send('/api/v1/' + collection + (id === undefined ? '' : '/' + id), {
         method: id === undefined ? 'POST' : 'PUT',
         headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
