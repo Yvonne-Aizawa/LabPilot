@@ -3,7 +3,7 @@ export interface Version { version: string }
 
 export interface Identity { username: string; role: string }
 
-export interface Location { id: number; name: string; labels: string; notes: string }
+export interface Location { revision: number; id: number; name: string; labels: string; notes: string }
 export interface Device extends Location { location_id: number; hostname: string; ip: string }
 export type Collection = 'locations' | 'devices';
 
@@ -47,12 +47,17 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('De server gaf een ongeldig antwoord.');
     return body as Record<string, unknown>;
   }
-  async function list<T extends Location>(collection: Collection): Promise<T[]> {
-    const rows = await send('/api/v1/' + collection);
-    if (!Array.isArray(rows) || !rows.every(row => row && Number.isSafeInteger(row.id)
+  function validRow(value: unknown, collection: Collection) {
+    if (!value || typeof value !== 'object') return false;
+    const row = value as Record<string, unknown>;
+    return Number.isSafeInteger(row.id) && typeof row.revision === 'number' && Number.isSafeInteger(row.revision) && row.revision > 0
       && ['name', 'labels', 'notes'].every(key => typeof row[key] === 'string')
       && (collection === 'locations' || (Number.isSafeInteger(row.location_id)
-        && typeof row.hostname === 'string' && typeof row.ip === 'string')))) {
+        && typeof row.hostname === 'string' && typeof row.ip === 'string'));
+  }
+  async function list<T extends Location>(collection: Collection): Promise<T[]> {
+    const rows = await send('/api/v1/' + collection);
+    if (!Array.isArray(rows) || !rows.every(row => validRow(row, collection))) {
       throw new Error('De server gaf een ongeldige inventaris.');
     }
     return rows;
@@ -60,12 +65,13 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
   return {
     locations: () => list<Location>('locations'),
     devices: () => list<Device>('devices'),
-    async mutate(collection: Collection, id: number | undefined, data?: Omit<Location, 'id'> | Omit<Device, 'id'>) {
-      await send('/api/v1/' + collection + (id === undefined ? '' : '/' + id), {
+    async mutate(collection: Collection, id: number | undefined, data?: (Omit<Location, 'id' | 'revision'> | Omit<Device, 'id' | 'revision'>) & { revision?: number; request_id?: string }) {
+      const row = await send('/api/v1/' + collection + (id === undefined ? '' : '/' + id), {
         method: !data ? 'DELETE' : id === undefined ? 'POST' : 'PUT',
         headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
       }, !data);
+      if (data && !validRow(row, collection)) throw new Error('De server gaf een ongeldige inventaris.');
     },
     async login(username: string, password: string): Promise<void> {
       await send('/api/v1/auth/login', {

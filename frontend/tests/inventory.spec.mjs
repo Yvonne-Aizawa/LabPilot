@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 for (const width of [320, 1280]) {
   test('apparaat toevoegen en verplaatsen bij ' + width + 'px', async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    const locations = ['Lab', 'Lab'].map((name, i) => ({ id: i + 1, name, notes: '', labels: '' }));
+    const locations = ['Lab', 'Lab'].map((name, i) => ({ revision: 1, id: i + 1, name, notes: '', labels: '' }));
     /** @type {Array<import('../src/lib/api/index').Device>} */
     let devices = [];
     await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
@@ -12,11 +12,11 @@ for (const width of [320, 1280]) {
     await page.route('**/api/v1/locations', route => route.fulfill({ json: locations }));
     await page.route('**/api/v1/devices*', route => {
       if (route.request().method() === 'GET') return route.fulfill({ json: devices });
-      devices = [{ ...route.request().postDataJSON(), id: 8 }];
+      devices = [{ ...route.request().postDataJSON(), revision: 1, id: 8 }];
       return route.fulfill({ json: devices[0] });
     });
     await page.route('**/api/v1/devices/8', route => {
-      devices = [{ ...route.request().postDataJSON(), id: 8 }];
+      devices = [{ ...route.request().postDataJSON(), revision: 1, id: 8 }];
       return route.fulfill({ json: devices[0] });
     });
     await page.goto('/');
@@ -46,7 +46,7 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
   let locations = [];
   await page.route('**/api/v1/locations', route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: locations });
-    locations = [{ ...route.request().postDataJSON(), id: 4 }];
+    locations = [{ ...route.request().postDataJSON(), revision: 1, id: 4 }];
     return route.fulfill({ status: 201, json: locations[0] });
   });
   await page.route('**/api/v1/locations', route => route.fulfill({ status: 503 }), { times: 1 });
@@ -55,7 +55,7 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
       locations = [];
       return route.fulfill({ status: 204 });
     }
-    locations = [{ ...route.request().postDataJSON(), id: 4 }];
+    locations = [{ ...route.request().postDataJSON(), revision: 1, id: 4 }];
     return route.fulfill({ json: locations[0] });
   });
   await page.goto('/');
@@ -90,7 +90,7 @@ for (const { editing, cancel } of [
   { editing: false, cancel: true }, { editing: true, cancel: true }
 ]) {
   test('verdwenen bestemming bij apparaat ' + (editing ? 'wijzigen' : 'toevoegen') + (cancel ? ' en annuleren' : ' en vernieuwen'), async ({ page }) => {
-    const original = { id: 1, name: 'Studio', labels: '', notes: '' };
+    const original = { revision: 1, id: 1, name: 'Studio', labels: '', notes: '' };
     const destination = { ...original, id: 2, name: 'Kelder' };
     let locations = [original, destination];
     const device = { ...original, name: 'Archiefserver', location_id: 1, hostname: 'archief.lab', ip: '' };
@@ -127,7 +127,7 @@ for (const { editing, cancel } of [
     await expect(selector.getByRole('option', { name: 'Kelder' })).toHaveCount(0);
     await selector.selectOption({ label: 'Studio' });
     await page.route(writePath, route => {
-      devices = [{ ...route.request().postDataJSON(), id: 1 }];
+      devices = [{ ...route.request().postDataJSON(), revision: 1, id: 1 }];
       return route.fulfill({ json: devices[0] });
     }, { times: 1 });
     await save.click();
@@ -140,7 +140,7 @@ for (const kind of ['locations', 'devices']) {
   for (const action of ['wijzigen', 'verwijderen']) {
     test(`verdwenen record bij ${kind} ${action}`, async ({ page }) => {
       const isDevice = kind === 'devices';
-      const location = { id: 1, name: 'Studio', labels: '', notes: '' };
+      const location = { revision: 1, id: 1, name: 'Studio', labels: '', notes: '' };
       const device = { ...location, name: 'Archiefserver', location_id: 1, hostname: 'archief.lab', ip: '' };
       let missing = false;
       await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
@@ -178,7 +178,7 @@ for (const kind of ['locations', 'devices']) {
 }
 
 test('onvolledige inventaris opnieuw laden na een verplaatsing', async ({ page }) => {
-  const lab = { id: 1, name: 'Lab', notes: '', labels: '' };
+  const lab = { revision: 1, id: 1, name: 'Lab', notes: '', labels: '' };
   const destination = { ...lab, id: 2, name: 'Studio' };
   const device = { ...lab, name: 'Archiefserver', location_id: 2, hostname: 'archief.lab', ip: '' };
   await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
@@ -193,3 +193,81 @@ test('onvolledige inventaris opnieuw laden na een verplaatsing', async ({ page }
   await page.getByRole('button', { name: 'Inventaris opnieuw laden' }).click();
   await expect(page.getByRole('article').filter({ hasText: 'Studio' }).getByText('Archiefserver')).toBeVisible();
 });
+
+for (const kind of ['locations', 'devices']) {
+  test('concept behouden na een gelijktijdige wijziging: ' + kind, async ({ page }) => {
+    const lab = { id: 1, revision: 1, name: 'Lab', labels: '', notes: '' };
+    const studio = { ...lab, id: 2, name: 'Studio' };
+    let location = lab;
+    let device = { ...lab, name: 'NAS', hostname: 'nas.lab', ip: '', location_id: 1 };
+    const isDevice = kind === 'devices';
+    await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.route('**/api/v1/locations', route => route.fulfill({ json: [location, studio] }));
+    await page.route('**/api/v1/devices', route => route.fulfill({ json: [device] }));
+    await page.goto('/');
+    await page.getByRole('button', { name: isDevice ? 'Apparaat wijzigen' : 'Locatie wijzigen' }).first().click();
+    await page.getByLabel('Notities').fill('Rack 2');
+    await page.route('**/api/v1/' + kind + '/1', route => {
+      const draft = route.request().postDataJSON();
+      if (draft.revision === 1) {
+        location = { ...lab, revision: 2, name: 'Serverruimte' };
+        device = { ...device, revision: 2, location_id: 2 };
+        return route.fulfill({ status: 412 });
+      }
+      expect(draft.revision).toBe(2);
+      expect(isDevice ? draft.location_id : draft.name).toBe(isDevice ? 2 : 'Serverruimte');
+      if (isDevice) device = { ...draft, id: 1, revision: 3 };
+      else location = { ...draft, id: 1, revision: 3 };
+      return route.fulfill({ json: isDevice ? device : location });
+    });
+    const save = page.getByRole('button', { name: 'Opslaan' });
+    await save.click();
+    await expect(page.getByRole('alert')).toContainText('andere beheerder');
+    await expect(save).toBeDisabled();
+    await page.getByRole('button', { name: 'Gegevens vernieuwen' }).click();
+    await expect(page.getByLabel('Notities')).toHaveValue('Rack 2');
+    await save.click();
+    await expect(page.getByText('Rack 2')).toBeVisible();
+  });
+}
+
+for (const kind of ['locations', 'devices']) {
+  test('aanmaak herhalen na verloren antwoord: ' + kind, async ({ page }) => {
+    const lab = { id: 1, revision: 1, name: 'Lab', labels: '', notes: '' };
+    const isDevice = kind === 'devices';
+    /** @type {string[]} */
+    const keys = [];
+    await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role: 'admin' } }));
+    await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+    await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+    await page.route('**/api/v1/locations', route => route.fulfill({ json: [lab] }));
+    await page.route('**/api/v1/devices', route => route.fulfill({ json: [] }));
+    await page.route('**/api/v1/' + kind, route => {
+      if (route.request().method() === 'GET') return route.fallback();
+      const draft = route.request().postDataJSON();
+      keys.push(draft.request_id);
+      // The server received the creation, but its response never reaches the form.
+      if (keys.length === 1) return;
+      return route.fulfill({ status: 201, json: { ...draft, id: 2, revision: 1 } });
+    });
+    await page.goto('/');
+    const add = page.getByRole('button', { name: isDevice ? 'Apparaat toevoegen' : 'Locatie toevoegen' });
+    const save = page.getByRole('button', { name: 'Opslaan' });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await add.click();
+      await page.getByLabel('Naam', { exact: true }).fill('Archief');
+      if (isDevice) await page.getByLabel('Hostnaam').fill('archief.lab');
+      await save.click();
+      if (!attempt) {
+        await expect(page.getByRole('alert')).toContainText('niet binnen de tijd', { timeout: 10000 });
+        await save.click();
+      }
+      await expect(add).toBeVisible();
+    }
+    expect(keys[0]).toMatch(/^[a-f0-9]{32}$/);
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+}

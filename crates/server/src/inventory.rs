@@ -41,6 +41,50 @@ fn db_error(error: sqlx::Error) -> StatusCode {
     }
 }
 
+async fn create_once<'q, T>(
+    pool: &sqlx::SqlitePool,
+    collection: &str,
+    key: Option<&str>,
+    insert: sqlx::query::QueryAs<'q, sqlx::Sqlite, T, sqlx::sqlite::SqliteArguments<'q>>,
+) -> Result<(StatusCode, Json<T>), StatusCode>
+where
+    T: Serialize
+        + serde::de::DeserializeOwned
+        + Send
+        + Unpin
+        + for<'r> sqlx::FromRow<'r, sqlx::sqlite::SqliteRow>,
+{
+    let Some(key) = key else {
+        return Ok((
+            StatusCode::CREATED,
+            Json(insert.fetch_one(pool).await.map_err(db_error)?),
+        ));
+    };
+    if key.is_empty() || key.len() > 128 {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+    let receipt: Option<String> = sqlx::query_scalar(
+        "SELECT response FROM inventory_create_receipts WHERE collection=? AND request_id=?",
+    )
+    .bind(collection)
+    .bind(key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let row = if let Some(response) = receipt {
+        serde_json::from_str(&response).map_err(|_| INTERNAL)?
+    } else {
+        let row = insert.fetch_one(&mut *tx).await.map_err(db_error)?;
+        sqlx::query("INSERT INTO inventory_create_receipts (collection, request_id, response) VALUES (?, ?, ?)")
+            .bind(collection).bind(key).bind(serde_json::to_string(&row).map_err(|_| INTERNAL)?)
+            .execute(&mut *tx).await.map_err(db_error)?;
+        row
+    };
+    tx.commit().await.map_err(db_error)?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
 fn valid_fields(name: &str, labels: &str, notes: &str) -> bool {
     !name.trim().is_empty()
         && !name.contains(['\0', '\r', '\n'])
@@ -65,6 +109,10 @@ fn valid_hostname(value: &str) -> bool {
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LocationInput {
+    /// Vereist bij wijzigen: revisie van het geopende record.
+    revision: Option<i64>,
+    /// Stabiele sleutel voor herhaalde aanmaakverzoeken.
+    request_id: Option<String>,
     name: String,
     #[serde(default)]
     /// Kommagescheiden labels.
@@ -73,8 +121,9 @@ pub(crate) struct LocationInput {
     notes: String,
 }
 
-#[derive(Serialize, sqlx::FromRow, ToSchema)]
+#[derive(Deserialize, Serialize, sqlx::FromRow, ToSchema)]
 pub(crate) struct Location {
+    revision: i64,
     id: i64,
     name: String,
     /// Kommagescheiden labels.
@@ -141,20 +190,16 @@ pub(crate) async fn create_location(
     if !valid_fields(&input.name, &input.labels, &input.notes) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            sqlx::query_as(
-                "INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *",
-            )
+    create_once(
+        &state.pool,
+        "locations",
+        input.request_id.as_deref(),
+        sqlx::query_as("INSERT INTO locations (name, labels, notes) VALUES (?, ?, ?) RETURNING *")
             .bind(input.name.trim())
             .bind(input.labels)
-            .bind(input.notes)
-            .fetch_one(&state.pool)
-            .await
-            .map_err(db_error)?,
-        ),
-    ))
+            .bind(input.notes),
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -162,6 +207,8 @@ pub(crate) async fn create_location(
     params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     request_body=LocationInput,
     responses(
+        (status=412,description="Record is gewijzigd"),
+        (status=428,description="Revisie vereist"),
         (status=200,description="Geslaagd",body=Location),
         (status=401,description="Sessie vereist"),
         (status=404,description="Onbekend ID"),
@@ -177,16 +224,35 @@ pub(crate) async fn update_location(
     if !valid_fields(&input.name, &input.labels, &input.notes) {
         return Err(StatusCode::UNPROCESSABLE_ENTITY);
     }
-    sqlx::query_as("UPDATE locations SET name=?, labels=?, notes=? WHERE id=? RETURNING *")
+    let revision = input.revision.ok_or(StatusCode::PRECONDITION_REQUIRED)?;
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let updated = sqlx::query_as("UPDATE locations SET revision=revision+1, name=?, labels=?, notes=? WHERE id=? AND revision=? RETURNING *")
         .bind(input.name.trim())
         .bind(input.labels)
         .bind(input.notes)
         .bind(id)
-        .fetch_optional(&state.pool)
+.bind(revision)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(db_error)?
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
+        .map_err(db_error)?;
+    let result = match updated {
+        Some(row) => Ok(Json(row)),
+        None => {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM locations WHERE id=?)")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            Err(if exists {
+                StatusCode::PRECONDITION_FAILED
+            } else {
+                StatusCode::NOT_FOUND
+            })
+        }
+    };
+    tx.commit().await.map_err(db_error)?;
+    result
 }
 
 #[utoipa::path(
@@ -221,6 +287,10 @@ pub(crate) async fn delete_location(
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeviceInput {
+    /// Vereist bij wijzigen: revisie van het geopende record.
+    revision: Option<i64>,
+    /// Stabiele sleutel voor herhaalde aanmaakverzoeken.
+    request_id: Option<String>,
     name: String,
     #[serde(default)]
     /// Kommagescheiden labels.
@@ -248,8 +318,9 @@ impl DeviceInput {
     }
 }
 
-#[derive(Serialize, sqlx::FromRow, ToSchema)]
+#[derive(Deserialize, Serialize, sqlx::FromRow, ToSchema)]
 pub(crate) struct Device {
+    revision: i64,
     id: i64,
     name: String,
     /// Kommagescheiden labels.
@@ -318,20 +389,22 @@ pub(crate) async fn create_device(
     Json(input): Json<DeviceInput>,
 ) -> Result<(StatusCode, Json<Device>), StatusCode> {
     input.validate()?;
-    let device = sqlx::query_as(
-        "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
+    create_once(
+        &state.pool,
+        "devices",
+        input.request_id.as_deref(),
+        sqlx::query_as(
+            "INSERT INTO devices (name, labels, notes, location_id, hostname, ip)
          VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+        )
+        .bind(input.name.trim())
+        .bind(input.labels)
+        .bind(input.notes)
+        .bind(input.location_id)
+        .bind(input.hostname)
+        .bind(input.ip),
     )
-    .bind(input.name.trim())
-    .bind(input.labels)
-    .bind(input.notes)
-    .bind(input.location_id)
-    .bind(input.hostname)
-    .bind(input.ip)
-    .fetch_one(&state.pool)
     .await
-    .map_err(db_error)?;
-    Ok((StatusCode::CREATED, Json(device)))
 }
 
 #[utoipa::path(
@@ -339,6 +412,8 @@ pub(crate) async fn create_device(
     params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
     request_body=DeviceInput,
     responses(
+        (status=412,description="Record is gewijzigd"),
+        (status=428,description="Revisie vereist"),
         (status=200,description="Geslaagd",body=Device),
         (status=401,description="Sessie vereist"),
         (status=404,description="Onbekend ID"),
@@ -353,9 +428,11 @@ pub(crate) async fn update_device(
     Json(input): Json<DeviceInput>,
 ) -> Result<Json<Device>, StatusCode> {
     input.validate()?;
-    sqlx::query_as(
-        "UPDATE devices SET name=?, labels=?, notes=?, location_id=?, hostname=?, ip=?
-         WHERE id=? RETURNING *",
+    let revision = input.revision.ok_or(StatusCode::PRECONDITION_REQUIRED)?;
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let updated = sqlx::query_as(
+        "UPDATE devices SET revision=revision+1, name=?, labels=?, notes=?, location_id=?, hostname=?, ip=?
+         WHERE id=? AND revision=? RETURNING *",
     )
     .bind(input.name.trim())
     .bind(input.labels)
@@ -364,11 +441,28 @@ pub(crate) async fn update_device(
     .bind(input.hostname)
     .bind(input.ip)
     .bind(id)
-    .fetch_optional(&state.pool)
+.bind(revision)
+    .fetch_optional(&mut *tx)
     .await
-    .map_err(db_error)?
-    .map(Json)
-    .ok_or(StatusCode::NOT_FOUND)
+    .map_err(db_error)?;
+    let result = match updated {
+        Some(row) => Ok(Json(row)),
+        None => {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?)")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            Err(if exists {
+                StatusCode::PRECONDITION_FAILED
+            } else {
+                StatusCode::NOT_FOUND
+            })
+        }
+    };
+    tx.commit().await.map_err(db_error)?;
+    result
 }
 
 #[utoipa::path(

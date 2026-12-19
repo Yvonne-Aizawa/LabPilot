@@ -513,8 +513,22 @@ async fn inventory_crud_and_permissions() {
         ),
         ("POST", "devices", device.clone(), 201),
         ("DELETE", "locations/1", json!(null), 409),
-        ("PUT", "locations/1", json!({"name":"Studio"}), 200),
-        ("PUT", "devices/1", device.clone(), 200),
+        (
+            "PUT",
+            "locations/1",
+            json!({"revision":1,"name":"Studio"}),
+            200,
+        ),
+        (
+            "PUT",
+            "devices/1",
+            {
+                let mut edit = device.clone();
+                edit["revision"] = json!(1);
+                edit
+            },
+            200,
+        ),
     ] {
         assert_eq!(
             api(&app, method, path, true, &admin, input).await.status(),
@@ -547,6 +561,7 @@ async fn inventory_crud_and_permissions() {
     let stored: serde_json::Value =
         serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
     let mut expected = device;
+    expected["revision"] = json!(2);
     expected["id"] = json!(1);
     assert_eq!(stored, expected);
     for role in ["viewer", "operator"] {
@@ -592,5 +607,88 @@ async fn inventory_crud_and_permissions() {
                 .status(),
             404
         );
+    }
+}
+
+#[tokio::test]
+async fn inventory_retries_replay_creation_and_reject_stale_edits() {
+    let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    for (collection, create) in [
+        ("locations", json!({"request_id":"draft","name":"Lab"})),
+        (
+            "devices",
+            json!({"request_id":"draft","name":"NAS","location_id":1,"hostname":"nas.lab"}),
+        ),
+    ] {
+        let path = format!("{collection}/1");
+        let post = || api(&app, "POST", collection, true, &admin, create.clone());
+        let (first, retry) = tokio::join!(post(), post());
+        assert_eq!(first.status(), 201);
+        assert_eq!(retry.status(), 201);
+        let receipt = to_bytes(first.into_body(), 2048).await.unwrap();
+        assert_eq!(to_bytes(retry.into_body(), 2048).await.unwrap(), receipt);
+        let mut separate = create.clone();
+        separate["request_id"] = json!("another draft");
+        let separate = api(&app, "POST", collection, true, &admin, separate).await;
+        let row: serde_json::Value =
+            serde_json::from_slice(&to_bytes(separate.into_body(), 2048).await.unwrap()).unwrap();
+        assert_eq!(row["id"], 2);
+        let mut edit = create.clone();
+        edit.as_object_mut().unwrap().remove("request_id");
+        assert_eq!(
+            api(&app, "PUT", &path, true, &admin, edit.clone())
+                .await
+                .status(),
+            428
+        );
+        edit["revision"] = json!(1);
+        let mut winner = edit.clone();
+        if collection == "devices" {
+            winner["location_id"] = json!(2);
+        } else {
+            winner["name"] = json!("Studio");
+        }
+        assert_eq!(
+            api(&app, "PUT", &path, true, &admin, winner.clone())
+                .await
+                .status(),
+            200
+        );
+        edit["notes"] = json!("Rack 2");
+        assert_eq!(
+            api(&app, "PUT", &path, true, &admin, edit).await.status(),
+            412
+        );
+        let stored = api(&app, "GET", &path, false, &admin, json!(null)).await;
+        let row: serde_json::Value =
+            serde_json::from_slice(&to_bytes(stored.into_body(), 2048).await.unwrap()).unwrap();
+        assert_eq!(row["name"], winner["name"]);
+        assert_eq!(row["location_id"], winner["location_id"]);
+        assert_eq!(row["notes"], "");
+        assert_eq!(
+            to_bytes(post().await.into_body(), 2048).await.unwrap(),
+            receipt
+        );
+        if collection == "devices" {
+            assert_eq!(
+                api(&app, "DELETE", &path, true, &admin, json!(null))
+                    .await
+                    .status(),
+                204
+            );
+            assert_eq!(
+                to_bytes(post().await.into_body(), 2048).await.unwrap(),
+                receipt
+            );
+            assert_eq!(
+                api(&app, "GET", &path, false, &admin, json!(null))
+                    .await
+                    .status(),
+                404
+            );
+        }
     }
 }
