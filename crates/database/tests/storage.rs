@@ -114,3 +114,67 @@ async fn role_upgrade_preserves_accounts_and_sessions() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn device_type_migration_preserves_inventory() {
+    use labpilot_database::DeviceType;
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    for migration in [
+        include_str!("../../../migrations/0006_inventory.sql"),
+        include_str!("../../../migrations/0007_inventory_writes.sql"),
+        include_str!("../../../migrations/0008_drop_inventory_create_receipts.sql"),
+    ] {
+        db.execute(migration).await.unwrap();
+    }
+    db.execute("INSERT INTO locations (id, name) VALUES (9, 'Lab')")
+        .await
+        .unwrap();
+    db.execute(
+        "INSERT INTO devices (id, location_id, name, hostname, ip, labels, notes, revision)
+                VALUES (42, 9, 'NAS', 'nas.lab', '::1', 'backup', 'Rack 2', 7)",
+    )
+    .await
+    .unwrap();
+    db.execute(include_str!("../../../migrations/0009_device_type.sql"))
+        .await
+        .unwrap();
+    let kind: DeviceType = sqlx::query_scalar(
+        "SELECT device_type FROM devices WHERE id=42 AND location_id=9 AND name='NAS'
+         AND hostname='nas.lab' AND ip='::1' AND labels='backup' AND notes='Rack 2' AND revision=7",
+    )
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(kind, DeviceType::Other);
+}
+
+#[tokio::test]
+async fn device_types_round_trip_and_reject_unknown_values() {
+    use labpilot_database::DeviceType;
+    let pool = open("sqlite::memory:").await.unwrap();
+    pool.execute("INSERT INTO locations (name) VALUES ('Lab')")
+        .await
+        .unwrap();
+    for kind in [
+        DeviceType::PhysicalServer,
+        DeviceType::Vm,
+        DeviceType::Lxc,
+        DeviceType::DockerContainer,
+        DeviceType::NetworkDevice,
+        DeviceType::Other,
+    ] {
+        let id = sqlx::query("INSERT INTO devices (location_id,name,hostname,device_type) VALUES (1,'NAS','nas.lab',?)")
+            .bind(kind).execute(&pool).await.unwrap().last_insert_rowid();
+        let stored: DeviceType = sqlx::query_scalar("SELECT device_type FROM devices WHERE id=?")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, kind);
+    }
+    let err = pool
+        .execute("UPDATE devices SET device_type='unknown'")
+        .await
+        .unwrap_err();
+    assert!(err.as_database_error().unwrap().is_check_violation());
+}
