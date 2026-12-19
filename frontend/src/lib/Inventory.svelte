@@ -39,7 +39,6 @@
   onMount(() => { void load(); });
 
   async function edit(kind: Collection, row?: Location | Device) {
-    refreshNeeded = false;
     form = kind;
     id = row?.id;
     name = row?.name ?? '';
@@ -59,13 +58,12 @@
   }
 
   async function cancel() {
+    const reloadNeeded = missingItem || refreshNeeded;
     form = undefined;
     refreshNeeded = false;
     error = '';
-    if (missingItem) {
-      missingItem = false;
-      await load();
-    }
+    missingItem = false;
+    if (reloadNeeded) await load();
   }
 
   async function save(event: SubmitEvent) {

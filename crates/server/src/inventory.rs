@@ -43,7 +43,8 @@ fn db_error(error: sqlx::Error) -> StatusCode {
 
 fn valid_fields(name: &str, labels: &str, notes: &str) -> bool {
     !name.trim().is_empty()
-        && !name.contains('\0')
+        && !name.contains(['\0', '\r', '\n'])
+        && !labels.contains(['\r', '\n'])
         && name.chars().count() <= 120
         && labels.chars().count() <= 500
         && notes.chars().count() <= 2000

@@ -76,14 +76,20 @@ test('locatie beheren na een mislukte laadpoging', async ({ page }) => {
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
   await expect(page.getByRole('alert')).toContainText('apparaten op deze locatie');
-  await page.getByRole('button', { name: 'Inventaris vernieuwen' }).click();
+  locations = [{ ...locations[0], name: 'Werkplaats' }];
+  await page.getByRole('button', { name: 'Locatie wijzigen' }).click();
+  await page.getByRole('button', { name: 'Annuleren' }).click();
+  await expect(page.getByRole('heading', { name: 'Werkplaats' })).toBeVisible();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: 'Locatie verwijderen' }).click();
   await expect(page.getByText('Nog geen inventaris beschikbaar')).toBeVisible();
 });
 
-for (const editing of [false, true]) {
-  test('verdwenen bestemming bij apparaat ' + (editing ? 'wijzigen' : 'toevoegen'), async ({ page }) => {
+for (const { editing, cancel } of [
+  { editing: false, cancel: false }, { editing: true, cancel: false },
+  { editing: false, cancel: true }, { editing: true, cancel: true }
+]) {
+  test('verdwenen bestemming bij apparaat ' + (editing ? 'wijzigen' : 'toevoegen') + (cancel ? ' en annuleren' : ' en vernieuwen'), async ({ page }) => {
     const original = { id: 1, name: 'Studio', labels: '', notes: '' };
     const destination = { ...original, id: 2, name: 'Kelder' };
     let locations = [original, destination];
@@ -108,6 +114,15 @@ for (const editing of [false, true]) {
     await save.click();
     await expect(page.getByRole('alert')).toContainText('De gekozen locatie bestaat niet meer');
     await expect(save).toBeDisabled();
+    if (cancel) {
+      await page.getByRole('button', { name: 'Annuleren' }).click();
+      await expect(page.getByRole('heading', { name: 'Studio' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'Kelder' })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Apparaat toevoegen' }).click();
+      await expect(selector.getByRole('option', { name: 'Studio' })).toHaveCount(1);
+      await expect(selector.getByRole('option', { name: 'Kelder' })).toHaveCount(0);
+      return;
+    }
     await page.getByRole('button', { name: 'Locaties vernieuwen' }).click();
     await expect(selector.getByRole('option', { name: 'Kelder' })).toHaveCount(0);
     await selector.selectOption({ label: 'Studio' });

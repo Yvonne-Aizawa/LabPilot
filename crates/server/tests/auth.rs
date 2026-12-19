@@ -521,18 +521,25 @@ async fn inventory_crud_and_permissions() {
             status
         );
     }
-    for name in ["\0", "Lab\0West"] {
+    for (field, value) in [
+        ("name", "\0"),
+        ("name", "Lab\0West"),
+        ("name", "Lab\rWest"),
+        ("name", "Lab\nWest"),
+        ("labels", "lab,\rwest"),
+        ("labels", "lab,\nwest"),
+    ] {
         for (method, path, mut input) in [
             ("POST", "locations", location.clone()),
             ("PUT", "locations/1", location.clone()),
             ("POST", "devices", device.clone()),
             ("PUT", "devices/1", device.clone()),
         ] {
-            input["name"] = json!(name);
+            input[field] = json!(value);
             assert_eq!(
                 api(&app, method, path, true, &admin, input).await.status(),
                 422,
-                "{method} {path}"
+                "{method} {path} {field} {value:?}"
             );
         }
     }
