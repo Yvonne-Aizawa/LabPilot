@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DeviceServices from './DeviceServices.svelte';
   import { onMount, tick } from 'svelte';
   import { HttpError, type Collection, type createClient, type Location, type Device } from './api/index';
 
@@ -235,6 +236,7 @@
         <div class="device">
           <h4>{device.name}</h4>
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
+          <DeviceServices {client} {device} admin={admin && !uncertain && !busy} />
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}
           {#if admin && !uncertain}<div class="actions"><button disabled={busy} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>

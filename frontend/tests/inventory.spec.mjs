@@ -352,3 +352,65 @@ test('rolwijziging tijdens aanmaken wacht op de uitkomst en ververst de inventar
   await expect(page.getByRole('heading', { name: location.name })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Locatie wijzigen' })).toHaveCount(0);
 });
+
+test('services blijven na herladen bij het gekozen apparaat op mobiel', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const location = { id: 1, revision: 1, name: 'Lab', labels: '', notes: '' };
+  const devices = ['Atlas', 'Nova'].map((name, i) => ({
+    ...location, id: i + 1, location_id: 1, name, hostname: name.toLowerCase(), ip: ''
+  }));
+  let role = 'admin';
+  /** @type {Array<import('../src/lib/api/index').Service>} */
+  const services = [];
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: { username: 'demo', role } }));
+  await page.route('**/health', route => route.fulfill({ json: { status: 'ok' } }));
+  await page.route('**/api/v1/version', route => route.fulfill({ json: { version: '1' } }));
+  await page.route('**/api/v1/locations', route => route.fulfill({ json: [location] }));
+  await page.route('**/api/v1/devices', route => route.fulfill({ json: devices }));
+  await page.route('**/devices/*/services', route => {
+    const device_id = Number(route.request().url().split('/').at(-2));
+    if (route.request().method() === 'GET') return route.fulfill({ json: services.filter(s => s.device_id === device_id) });
+    const row = { ...route.request().postDataJSON(), device_id, id: services.length + 1 };
+    services.push(row);
+    return route.fulfill({ status: 201, json: row });
+  });
+  await page.goto('/');
+  const nova = page.getByRole('region', { name: 'Services van Nova' });
+  await page.route('**/devices/2/services', route => route.fulfill({ status: 503 }), { times: 1 });
+  await nova.getByText('Services tonen').click();
+  await expect(nova.getByRole('alert')).toContainText('503');
+  await nova.getByText('Services opnieuw laden').click();
+  await nova.getByText('Service toevoegen').click();
+  await expect(nova.getByRole('group')).toHaveAccessibleName('Service toevoegen aan Nova (#2)');
+  await nova.getByLabel('Naam').fill('Back-up');
+  await nova.getByLabel('Installatietype').selectOption('docker_compose');
+  await nova.getByLabel('Beschrijving').fill('Nachtelijke kopie');
+  await page.route('**/devices/2/services', route => route.fulfill({ status: 422 }), { times: 1 });
+  await nova.getByText('Opslaan').click();
+  await expect(nova.getByRole('alert')).toContainText('Controleer');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const held = Promise.withResolvers();
+  await page.route('**/devices/2/services', async route => {
+    await held.promise;
+    await route.fallback();
+  }, { times: 1 });
+  const pending = page.waitForRequest(request => request.method() === 'POST');
+  await nova.locator('form').evaluate(form => {
+    if (!(form instanceof HTMLFormElement)) throw new Error('Serviceformulier ontbreekt.');
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await pending;
+  await expect(nova.getByText('Opslaan')).toBeDisabled();
+  held.resolve(undefined);
+  await expect(nova.getByRole('listitem')).toContainText('Back-up');
+  role = 'viewer';
+  await page.reload();
+  const atlas = page.getByRole('region', { name: 'Services van Atlas' });
+  await nova.getByText('Services tonen').click();
+  await atlas.getByText('Services tonen').click();
+  await expect(atlas.getByText('Nog geen services op dit apparaat.')).toBeVisible();
+  await expect(nova.getByRole('listitem')).toContainText('Back-up · Docker Compose');
+  await expect(nova.getByText('Nachtelijke kopie')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Service toevoegen' })).toHaveCount(0);
+});

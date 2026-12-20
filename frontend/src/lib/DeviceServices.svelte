@@ -1,0 +1,89 @@
+<script lang="ts">
+  import { HttpError, installationTypes, type createClient, type Device, type Service, type ServiceInput } from './api/index';
+
+  let { client, device, admin }: { client: ReturnType<typeof createClient>; device: Device; admin: boolean } = $props();
+  let expanded = $state(false), loading = $state(false), saving = $state(false), editing = $state(false);
+  let rows = $state<Service[]>([]);
+  let loadError = $state(''), formError = $state('');
+  let name = $state(''), description = $state('');
+  let installation = $state<ServiceInput['installation_type']>('systemd');
+
+  async function load() {
+    loading = true;
+    loadError = '';
+    try { rows = await client.services(device.id); }
+    catch (e) { loadError = e instanceof Error ? e.message : 'Services laden is mislukt.'; }
+    finally { loading = false; }
+  }
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (!admin || saving) return;
+    if (!name.trim()) {
+      formError = 'Vul een geldige naam in.';
+      return;
+    }
+    saving = true;
+    formError = '';
+    try {
+      await client.addService(device.id, { name: name.trim(), installation_type: installation, description: description.trim() || null });
+      editing = false;
+      await load();
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 422) formError = 'Controleer de naam, het installatietype en de beschrijving.';
+      else if (e instanceof HttpError && e.status === 409) formError = 'Het gekozen apparaat bestaat niet meer.';
+      else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
+        formError = 'Opslaan is niet bevestigd. Controleer de servicelijst voordat je opnieuw opslaat.';
+        await load();
+      } else formError = e.message;
+    } finally { saving = false; }
+  }
+</script>
+
+<section aria-label={'Services van ' + device.name}>
+  <button aria-expanded={expanded} disabled={loading || saving} onclick={() => {
+    expanded = !expanded;
+    if (expanded) void load();
+  }}>Services {expanded ? 'verbergen' : 'tonen'}</button>
+  {#if expanded}
+    {#if loading}<p role="status">Services laden…</p>
+    {:else if loadError}<p role="alert">{loadError}</p><button onclick={load}>Services opnieuw laden</button>
+    {:else}
+      {#if rows.length}
+        <ul>{#each rows as row (row.id)}
+          <li><strong>{row.name}</strong> · {installationTypes[row.installation_type]}
+            {#if row.description}<p>{row.description}</p>{/if}
+          </li>
+        {/each}</ul>
+      {:else}<p>Nog geen services op dit apparaat.</p>{/if}
+      {#if admin && !editing}
+        <button onclick={() => { editing = true; name = ''; description = ''; installation = 'systemd'; formError = ''; }}>Service toevoegen</button>
+      {/if}
+    {/if}
+    {#if admin && editing}
+      <form onsubmit={save}>
+        <fieldset disabled={saving || loading}>
+          <legend>Service toevoegen aan {device.name} (#{device.id})</legend>
+          <label>Naam<input bind:value={name} maxlength="120" required /></label>
+          <label>Installatietype<select bind:value={installation}>
+            {#each Object.entries(installationTypes) as [value, label]}<option {value}>{label}</option>{/each}
+          </select></label>
+          <label>Beschrijving (optioneel)<textarea bind:value={description} maxlength="2000"></textarea></label>
+          {#if formError}<p role="alert">{formError}</p>{/if}
+          <button disabled={!!loadError}>Opslaan</button>
+          <button type="button" onclick={() => editing = false}>Annuleren</button>
+        </fieldset>
+      </form>
+    {/if}
+  {/if}
+</section>
+
+<style>
+  section { margin: .7rem 0; overflow-wrap: anywhere; }
+  fieldset { min-width: 0; padding: .6rem; }
+  label { display: grid; gap: .25rem; margin-bottom: .6rem; }
+  input, select, textarea { min-width: 0; width: 100%; padding: .5rem; font: inherit; }
+  button { font: inherit; color: #184a40; background: #e8efe9; border: 0; border-radius: .45rem; padding: .65rem .8rem; cursor: pointer; }
+  [role="alert"] { color: #8a3320; }
+  li p { white-space: pre-line; }
+</style>
