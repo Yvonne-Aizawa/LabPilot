@@ -51,7 +51,7 @@
   }
 
   async function remove(row: Subnet) {
-    if (!admin || busy || !window.confirm(`Subnet “${row.name}” (${row.cidr}) verwijderen?`)) return;
+    if (!admin || busy || needsReload || !window.confirm(`Subnet “${row.name}” (${row.cidr}) verwijderen?`)) return;
     busy = true;
     message = '';
     try {
@@ -82,7 +82,7 @@
         </dl>
         {#if admin && !editing}
           <button disabled={busy || needsReload} onclick={() => edit(row)}>Wijzigen</button>
-          <button disabled={busy} onclick={() => remove(row)}>Verwijderen</button>
+          <button disabled={busy || needsReload} onclick={() => remove(row)}>Verwijderen</button>
         {/if}
       </article>
     {:else}

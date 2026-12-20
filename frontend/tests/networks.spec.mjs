@@ -102,3 +102,27 @@ test('mobiele lezer ziet laadstatus, herstelt een fout en bekijkt subnetgegevens
   await expect(group.getByRole('button')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });
+
+test('annuleren na een verouderde wijziging behoudt de herlaadinstructie', async ({ page }) => {
+  await session(page, 'admin');
+  const second = { ...subnet, id: 4, name: 'Beheer', cidr: '10.0.1.0/24', gateway: '10.0.1.1' };
+  await page.route('**/locations/2/subnets', route => route.fulfill({ json: [subnet, second] }));
+  await page.route('**/subnets/3?revision=1', route => route.fulfill({ status: 412 }));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Netwerken' }).click();
+  await page.getByRole('article').filter({ hasText: subnet.name }).getByRole('button', { name: 'Wijzigen' }).click();
+  await page.getByLabel('Naam').fill('Archief');
+  await page.getByRole('button', { name: 'Opslaan' }).click();
+  const instruction = page.getByRole('alert').filter({ hasText: 'Herlaad de pagina' });
+  await expect(instruction).toBeVisible();
+  await page.getByRole('button', { name: 'Annuleren' }).click();
+  const other = page.getByRole('article').filter({ hasText: second.name });
+  const remove = other.getByRole('button', { name: 'Verwijderen' });
+  await expect(remove).toBeDisabled();
+  await expect(other.getByRole('button', { name: 'Wijzigen' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Subnet toevoegen' })).toBeDisabled();
+  await expect(instruction).toBeVisible();
+  await page.reload();
+  await expect(remove).toBeEnabled();
+  await expect(instruction).toHaveCount(0);
+});
