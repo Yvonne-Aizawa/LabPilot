@@ -1,3 +1,4 @@
+pub(crate) mod subnets;
 use crate::auth::{Auth, INTERNAL};
 use axum::{
     extract::{Path, Query, State},
@@ -12,6 +13,7 @@ pub(crate) fn reads() -> Router<Auth> {
     Router::new()
         .route("/api/v1/locations", get(list_locations))
         .route("/api/v1/locations/{id}", get(get_location))
+        .route("/api/v1/locations/{id}/subnets", get(subnets::list_subnets))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/devices/{id}", get(get_device))
         .route("/api/v1/devices/{id}/services", get(list_services))
@@ -23,6 +25,14 @@ pub(crate) fn writes() -> Router<Auth> {
         .route(
             "/api/v1/locations/{id}",
             put(update_location).delete(delete_location),
+        )
+        .route(
+            "/api/v1/locations/{id}/subnets",
+            post(subnets::create_subnet),
+        )
+        .route(
+            "/api/v1/locations/{id}/subnets/{subnet_id}",
+            put(subnets::update_subnet).delete(subnets::delete_subnet),
         )
         .route("/api/v1/devices", post(create_device))
         .route("/api/v1/devices/{id}/services", post(create_service))
@@ -253,7 +263,7 @@ pub(crate) struct DeleteQuery {
         (status=401,description="Sessie vereist"),
         (status=404,description="Onbekend ID"),
         (status=403,description="Admin en CSRF-header vereist"),
-        (status=409,description="De locatie bevat nog apparaten"),
+        (status=409,description="De locatie bevat nog apparaten of subnetten"),
     )
 )]
 pub(crate) async fn delete_location(

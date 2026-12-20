@@ -73,6 +73,11 @@ mod tests {
         pool.close().await;
 
         let pool = open(&url).await.unwrap();
+        pool.execute(
+            "INSERT INTO subnets (location_id, name, cidr) VALUES (1, 'LAN', '10.0.0.0/8')",
+        )
+        .await
+        .unwrap();
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM services INDEXED BY services_device_name
              WHERE id=42 AND device_id=9 AND name='Monitor' AND installation_type='other'
