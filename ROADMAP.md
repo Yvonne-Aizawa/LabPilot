@@ -262,4 +262,6 @@ ports:
 
 ## Werkwijze
 
+Volg de regels voor kleine, zelfstandige issues in [AGENTS.md](AGENTS.md#kleine-zelfstandige-issues). Splits roadmapdoelen op in kleine, testbare implementatiestappen met expliciete afhankelijkheden. Streef naar 5–15 minuten agent-implementatietijd per issue, maximaal drie gelijktijdige niet-conflicterende implementaties en één logisch resultaat per PR. Grote doelen blijven open totdat alle deelstappen en tests gereed zijn.
+
 Splits het werk per fase op in GitHub Issues met een testbaar resultaat. Volg de voortgang in GitHub Projects en houd pull requests klein genoeg voor afzonderlijke review. Gebruik gesimuleerde providers in CI en een aparte Proxmox-testomgeving voor integratietests. Taken voor Nachtwerk en ProPR kunnen dezelfde acceptatiecriteria gebruiken.
