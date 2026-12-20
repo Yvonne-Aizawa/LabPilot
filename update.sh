@@ -98,8 +98,22 @@ main() {
     healthy || die "De huidige installatie is niet bereikbaar via het ingestelde Caddy-adres."
 
     bash .propr/cargo.sh build --release --locked -p labpilot-server --target-dir target
-    (cd frontend && npm ci --engine-strict && npm run build)
-    test -s frontend/build/index.html
+    [[ ! -L frontend ]] || die "Onverwachte symlink: frontend"
+    (
+        cd frontend
+        rm -rf -- build .svelte-kit
+        npm ci --engine-strict
+        npm run build
+    )
+    test -s frontend/build/index.html || die "Nieuwe startpagina ontbreekt."
+    local entry asset
+    local -a entries=(frontend/build/_app/immutable/entry/app.*.js)
+    (( ${#entries[@]} == 1 )) && [[ -s ${entries[0]} ]] ||
+        die "Geen eenduidige JavaScript-entry in de nieuwe build."
+    entry=${entries[0]}
+    asset=${entry#frontend/build/}
+    grep -Fq -- "$asset" frontend/build/index.html ||
+        die "Nieuwe startpagina verwijst niet naar de gebouwde app."
     trap finish EXIT
     trap 'exit 1' HUP INT TERM
     binary=$(sudo mktemp "$server-nieuw.XXXXXXXX")
@@ -127,6 +141,9 @@ main() {
     sudo systemctl daemon-reload
     sudo systemctl start "$service"
     healthy || die "Gezondheidscontrole mislukt."
+    cmp -s frontend/build/index.html "$web/index.html" &&
+        curl -fs --max-time 5 "${url%/}/$asset" | cmp -s "$entry" - ||
+        die "Caddy levert niet de nieuwe frontend."
     phase=done
     echo "Update geslaagd. Back-up: $backup"
 }
