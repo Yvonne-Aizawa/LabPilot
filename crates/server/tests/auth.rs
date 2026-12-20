@@ -601,6 +601,21 @@ async fn inventory_crud_and_permissions() {
             );
         }
         let service = json!({"name":"ProPR","installation_type":"systemd"});
+        for method in ["PUT", "DELETE"] {
+            assert_eq!(
+                api(
+                    &app,
+                    method,
+                    "devices/1/services/1",
+                    true,
+                    &cookie,
+                    service.clone()
+                )
+                .await
+                .status(),
+                403
+            );
+        }
         assert_eq!(
             api(&app, "POST", "devices/1/services", true, &cookie, service)
                 .await
@@ -1353,6 +1368,53 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
             "{method} {path}"
         );
     }
+    let record = "devices/1/services/1";
+    let update = json!({"name":" Corrected ","installation_type":"other","description":null});
+    for method in ["PUT", "DELETE"] {
+        for (path, csrf, cookie, status) in [
+            (record, true, "", 401),
+            (record, false, admin.as_str(), 403),
+            ("devices/2/services/1", true, &admin, 404),
+            ("devices/1/services/99", true, &admin, 404),
+        ] {
+            assert_eq!(
+                api(&app, method, path, csrf, cookie, update.clone())
+                    .await
+                    .status(),
+                status
+            );
+        }
+    }
+    for invalid in [
+        json!({"name":" ","installation_type":"other"}),
+        json!({"name":"Moved","installation_type":"other","device_id":2}),
+    ] {
+        assert_eq!(
+            api(&app, "PUT", record, true, &admin, invalid)
+                .await
+                .status(),
+            422
+        );
+    }
+    assert_eq!(
+        api(&app, "PUT", record, true, &admin, update)
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        api(
+            &app,
+            "DELETE",
+            "devices/1/services/2",
+            true,
+            &admin,
+            json!(null)
+        )
+        .await
+        .status(),
+        204
+    );
     drop(app);
     pool.close().await;
 
@@ -1362,8 +1424,7 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
         (
             first,
             json!([
-                {"id":2,"device_id":1,"name":"agent","installation_type":"systemd","description":null},
-                {"id":1,"device_id":1,"name":"ProPR","installation_type":"docker_compose","description":"Build server"}
+                {"id":1,"device_id":1,"name":"Corrected","installation_type":"other","description":null}
             ]),
         ),
         (

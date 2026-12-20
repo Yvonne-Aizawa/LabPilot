@@ -27,6 +27,10 @@ pub(crate) fn writes() -> Router<Auth> {
         .route("/api/v1/devices", post(create_device))
         .route("/api/v1/devices/{id}/services", post(create_service))
         .route(
+            "/api/v1/devices/{id}/services/{service_id}",
+            put(update_service).delete(delete_service),
+        )
+        .route(
             "/api/v1/devices/{id}",
             put(update_device).delete(delete_device),
         )
@@ -550,6 +554,19 @@ pub(crate) struct Service {
     description: Option<String>,
 }
 
+impl ServiceInput {
+    fn validate(&self) -> Result<(), StatusCode> {
+        if !valid_fields(
+            &self.name,
+            "",
+            self.description.as_deref().unwrap_or_default(),
+        ) {
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        Ok(())
+    }
+}
+
 /// Registreer een service op het apparaat.
 #[utoipa::path(
     post, path="/api/v1/devices/{id}/services",
@@ -568,13 +585,7 @@ pub(crate) async fn create_service(
     Path(id): Path<i64>,
     Json(input): Json<ServiceInput>,
 ) -> Result<(StatusCode, Json<Service>), StatusCode> {
-    if !valid_fields(
-        &input.name,
-        "",
-        input.description.as_deref().unwrap_or_default(),
-    ) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
+    input.validate()?;
     let mut tx = state.pool.begin().await.map_err(db_error)?;
     let service = sqlx::query_as(
         "INSERT INTO services (device_id, name, installation_type, description)
@@ -620,4 +631,66 @@ pub(crate) async fn list_services(
             .map_err(db_error)?;
     tx.commit().await.map_err(db_error)?;
     Ok(Json(services))
+}
+
+/// Corrigeer een registratie op het gekoppelde apparaat.
+#[utoipa::path(
+    put, path="/api/v1/devices/{id}/services/{service_id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("service_id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    request_body=ServiceInput,
+    responses(
+        (status=200,description="Registratie gewijzigd",body=Service),
+        (status=401,description="Sessie vereist"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=404,description="Onbekende registratie op dit apparaat"),
+        (status=422,description="Ongeldige inventarisvelden"),
+    )
+)]
+pub(crate) async fn update_service(
+    State(state): State<Auth>,
+    Path((id, service_id)): Path<(i64, i64)>,
+    Json(input): Json<ServiceInput>,
+) -> Result<Json<Service>, StatusCode> {
+    input.validate()?;
+    sqlx::query_as(
+        "UPDATE services SET name=?, installation_type=?, description=?
+         WHERE device_id=? AND id=? RETURNING *",
+    )
+    .bind(input.name.trim())
+    .bind(input.installation_type)
+    .bind(input.description)
+    .bind(id)
+    .bind(service_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(db_error)?
+    .map(Json)
+    .ok_or(StatusCode::NOT_FOUND)
+}
+
+/// Verwijder de registratie terwijl de service blijft draaien.
+#[utoipa::path(
+    delete, path="/api/v1/devices/{id}/services/{service_id}",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("service_id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    responses(
+        (status=204,description="Registratie verwijderd"),
+        (status=401,description="Sessie vereist"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=404,description="Onbekende registratie op dit apparaat"),
+    )
+)]
+pub(crate) async fn delete_service(
+    State(state): State<Auth>,
+    Path((id, service_id)): Path<(i64, i64)>,
+) -> Result<StatusCode, StatusCode> {
+    let result = sqlx::query("DELETE FROM services WHERE device_id=? AND id=?")
+        .bind(id)
+        .bind(service_id)
+        .execute(&state.pool)
+        .await
+        .map_err(db_error)?;
+    if result.rows_affected() == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

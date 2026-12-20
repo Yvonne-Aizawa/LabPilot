@@ -84,13 +84,19 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
       if (!Array.isArray(rows) || !rows.every(row => validService(row, deviceId))) throw new Error('Ongeldige servicelijst.');
       return rows;
     },
-    async addService(deviceId: number, input: ServiceInput) {
-      const row = await send(`/api/v1/devices/${deviceId}/services`, {
-        method: 'POST', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
+    async saveService(deviceId: number, input: ServiceInput, serviceId: number | null) {
+      const suffix = serviceId === null ? '' : `/${serviceId}`;
+      const row = await send(`/api/v1/devices/${deviceId}/services${suffix}`, {
+        method: serviceId === null ? 'POST' : 'PUT', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify(input)
       });
-      if (!validService(row, deviceId)) throw new Error('Ongeldige serviceregistratie.');
+      if (!validService(row, deviceId) || (serviceId !== null && row.id !== serviceId)) throw new Error('Ongeldige serviceregistratie.');
       return row;
+    },
+    async removeService(deviceId: number, serviceId: number) {
+      await send(`/api/v1/devices/${deviceId}/services/${serviceId}`, {
+        method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
+      }, true);
     },
     async remove(collection: Collection, id: number, revision: number) {
       await send(`/api/v1/${collection}/${id}?revision=${revision}`, {

@@ -3,7 +3,7 @@
 
   export function createServiceDraft() {
     return {
-      editing: false, uncertain: null as { existingIds: Set<number>; input: ServiceInput } | null, formError: '',
+      editing: false, serviceId: null as number | null, uncertain: null as { existingIds: Set<number>; input: ServiceInput } | null, formError: '',
       name: '', description: '', installation: 'systemd' as ServiceInput['installation_type']
     };
   }
@@ -38,6 +38,36 @@
     finally { loading = false; }
   }
 
+  let deleteError = $state('');
+
+  function edit(row?: Service) {
+    deleteError = '';
+    draft.serviceId = row?.id ?? null;
+    draft.name = row?.name ?? '';
+    draft.description = row?.description ?? '';
+    draft.installation = row?.installation_type ?? 'systemd';
+    draft.formError = '';
+    draft.editing = true;
+  }
+
+  async function remove(row: Service) {
+    if (!admin || saving || draft.editing) return;
+    if (!window.confirm(`Registratie van “${row.name}” op “${device.name}” verwijderen? De service blijft draaien.`)) return;
+    deleteError = '';
+    saving = true;
+    onSavingChange(true);
+    try {
+      await client.removeService(device.id, row.id);
+      await load();
+    } catch (e) {
+      deleteError = e instanceof Error ? e.message : 'Verwijderen is mislukt.';
+      await load();
+    } finally {
+      saving = false;
+      onSavingChange(false);
+    }
+  }
+
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!admin || !draft.editing || missing || draft.uncertain || saving || loading || loadError) return;
@@ -51,12 +81,15 @@
     const input = { name: draft.name.trim(), installation_type: draft.installation, description: draft.description.trim() || null };
     const existingIds = new Set(rows.map(row => row.id));
     try {
-      await client.addService(device.id, input);
+      await client.saveService(device.id, input, draft.serviceId);
       draft.editing = false;
       await load();
     } catch (e) {
       if (e instanceof HttpError && e.status === 422) draft.formError = 'Controleer de naam, het installatietype en de beschrijving.';
-      else if (e instanceof HttpError && e.status === 409) missing = true;
+      else if (draft.serviceId !== null) {
+        draft.formError = e instanceof Error ? e.message : 'Wijzigen is mislukt.';
+        await load();
+      } else if (e instanceof HttpError && e.status === 409) missing = true;
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
         // Rust's str::trim() uses Unicode White_Space when storing the submitted name.
         const storedName = input.name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
@@ -85,10 +118,15 @@
     {:else if loading}<p role="status">Services laden…</p>
     {:else if loadError}<p role="alert">{loadError}</p><button onclick={load}>Services opnieuw laden</button>
     {:else}
+      {#if deleteError}<p role="alert">{deleteError}</p>{/if}
       {#if rows.length}
         <ul>{#each rows as row (row.id)}
           <li><strong>{row.name}</strong> · {installationTypes[row.installation_type]}
             {#if row.description}<p>{row.description}</p>{/if}
+            {#if admin && !draft.editing}
+              <button disabled={saving} onclick={() => edit(row)}>Service wijzigen</button>
+              <button disabled={saving} onclick={() => remove(row)}>Registratie verwijderen</button>
+            {/if}
           </li>
         {/each}</ul>
       {:else}<p>Nog geen services op dit apparaat.</p>{/if}
@@ -101,13 +139,13 @@
         <button onclick={() => { draft.uncertain = null; draft.editing = false; }}>Controle afgerond</button>
         <button onclick={() => { draft.uncertain = null; }}>Service ontbreekt — concept opnieuw openen</button>
       {:else if admin && !draft.editing}
-        <button onclick={() => { draft.editing = true; draft.name = ''; draft.description = ''; draft.installation = 'systemd'; draft.formError = ''; }}>Service toevoegen</button>
+        <button disabled={saving} onclick={() => edit()}>Service toevoegen</button>
       {/if}
     {/if}
     {#if admin && draft.editing && (!draft.uncertain || missing)}
       <form onsubmit={save}>
         <fieldset disabled={saving || loading || missing}>
-          <legend>Service toevoegen aan {device.name} (#{device.id})</legend>
+          <legend>{draft.serviceId === null ? 'Service toevoegen aan' : 'Service wijzigen op'} {device.name} (#{device.id})</legend>
           <label>Naam<input bind:value={draft.name} required /></label>
           <label>Installatietype<select bind:value={draft.installation}>
             {#each Object.entries(installationTypes) as [value, label]}<option {value}>{label}</option>{/each}

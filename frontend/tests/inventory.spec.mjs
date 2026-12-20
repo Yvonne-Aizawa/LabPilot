@@ -563,3 +563,54 @@ test('service accepteert aanvullende Unicode-tekens op beide lengtegrenzen', asy
   await expect(nova.getByRole('listitem')).toBeVisible();
   expect(services[0]).toMatchObject({ name, description });
 });
+
+test('serviceregistratie corrigeren, annuleren en bevestigd verwijderen', async ({ page }) => {
+  const { services } = await mockServiceInventory(page);
+  services.push(
+    { id: 1, device_id: 1, name: 'Monitor', installation_type: 'other', description: 'Oud' },
+    { id: 2, device_id: 1, name: 'Back-up', installation_type: 'systemd', description: null }
+  );
+  await page.route('**/devices/1/services/1', route => {
+    if (route.request().method() === 'PUT') {
+      Object.assign(services[0], route.request().postDataJSON());
+      return route.fulfill({ json: services[0] });
+    }
+    expect(route.request().method()).toBe('DELETE');
+    services.shift();
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/');
+  const atlas = page.getByRole('region', { name: 'Services van Atlas' });
+  await atlas.getByText('Services tonen').click();
+  const monitor = atlas.getByRole('listitem').filter({ hasText: 'Monitor' });
+  await monitor.getByText('Service wijzigen').click();
+  await expect(atlas.getByLabel('Naam')).toHaveValue('Monitor');
+  await expect(atlas.getByLabel('Installatietype')).toHaveValue('other');
+  await expect(atlas.getByLabel('Beschrijving')).toHaveValue('Oud');
+  await atlas.getByLabel('Naam').fill('Concept');
+  await atlas.getByText('Annuleren').click();
+  await monitor.getByText('Service wijzigen').click();
+  await expect(atlas.getByLabel('Naam')).toHaveValue('Monitor');
+  await atlas.getByLabel('Naam').fill('Bewaking');
+  await page.route('**/devices/1/services/1', route => route.fulfill({ status: 422 }), { times: 1 });
+  await atlas.getByText('Opslaan').click();
+  await expect(atlas.getByRole('alert')).toBeVisible();
+  await expect(monitor).toBeVisible();
+  await atlas.getByText('Opslaan').click();
+  const updated = atlas.getByRole('listitem').filter({ hasText: 'Bewaking' });
+  await expect(updated).toBeVisible();
+  for (const confirmed of [false, true]) {
+    page.once('dialog', async dialog => {
+      expect(dialog.message()).toContain('Bewaking');
+      expect(dialog.message()).toContain('Atlas');
+      if (confirmed) await dialog.accept();
+      else await dialog.dismiss();
+    });
+    await updated.getByText('Registratie verwijderen').click();
+  }
+  await expect(updated).toHaveCount(0);
+  await page.reload();
+  await atlas.getByText('Services tonen').click();
+  await expect(atlas.getByRole('listitem')).toHaveCount(1);
+  await expect(atlas.getByRole('listitem')).toContainText('Back-up');
+});
