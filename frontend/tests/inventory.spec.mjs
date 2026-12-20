@@ -431,6 +431,7 @@ test('services blijven na herladen bij het gekozen apparaat op mobiel', async ({
 for (const committed of [true, false]) {
   test('onbevestigde service beoordelen, opgeslagen: ' + committed, async ({ page }) => {
     const { services } = await mockServiceInventory(page);
+    services.push({ id: 1, device_id: 2, name: 'Back-up', installation_type: 'systemd', description: null });
     await page.goto('/');
     const nova = page.getByRole('region', { name: 'Services van Nova' });
     await nova.getByText('Services tonen').click();
@@ -438,7 +439,7 @@ for (const committed of [true, false]) {
     await nova.getByLabel('Naam').fill('Back-up');
     await page.route('**/devices/2/services', route => route.fulfill({ status: 503 }), { times: 1 });
     await page.route('**/devices/2/services', route => {
-      if (committed) services.push({ ...route.request().postDataJSON(), device_id: 2, id: 1 });
+      if (committed) services.push({ ...route.request().postDataJSON(), device_id: 2, id: 2 });
       return route.abort();
     }, { times: 1 });
     await nova.getByLabel('Naam').press('Enter');
@@ -448,17 +449,19 @@ for (const committed of [true, false]) {
     await expect(nova.getByText('Opslaan is niet bevestigd.', { exact: false })).toBeVisible();
     await expect(nova.locator('form')).toHaveCount(0);
     if (committed) {
-      await expect(nova.getByRole('listitem')).toContainText('Back-up');
+      await expect(nova.getByRole('listitem')).toHaveCount(2);
+      await expect(nova.getByRole('status').filter({ hasText: 'Nieuw in de lijst' })).toContainText('“Back-up”: #2.');
       await nova.getByText('Controle afgerond').click();
       await expect(nova.getByText('Service toevoegen')).toBeVisible();
     } else {
-      await expect(nova.getByText('Nog geen services op dit apparaat.')).toBeVisible();
+      await expect(nova.getByRole('listitem')).toContainText('Back-up');
+      await expect(nova.getByText('Geen nieuwe service met dezelfde gegevens als “Back-up” gevonden.')).toBeVisible();
       await nova.getByText('Service ontbreekt — concept opnieuw openen').click();
       await expect(nova.getByLabel('Naam')).toHaveValue('Back-up');
       await nova.getByLabel('Naam').press('Enter');
-      await expect(nova.getByRole('listitem')).toContainText('Back-up');
+      await expect(nova.getByRole('listitem')).toHaveCount(2);
     }
-    expect(services).toHaveLength(1);
+    expect(services).toHaveLength(2);
   });
 }
 

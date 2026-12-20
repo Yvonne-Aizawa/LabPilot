@@ -3,7 +3,7 @@
 
   export function createServiceDraft() {
     return {
-      editing: false, uncertain: false, formError: '',
+      editing: false, uncertain: null as { existingIds: Set<number>; input: ServiceInput } | null, formError: '',
       name: '', description: '', installation: 'systemd' as ServiceInput['installation_type']
     };
   }
@@ -17,6 +17,15 @@
   let missing = $state(false);
   let rows = $state<Service[]>([]);
   let loadError = $state('');
+
+  let newMatches = $derived.by(() => {
+    const recovery = draft.uncertain;
+    if (!recovery) return [];
+    return rows.filter(row => !recovery.existingIds.has(row.id)
+      && row.name === recovery.input.name
+      && row.installation_type === recovery.input.installation_type
+      && row.description === recovery.input.description);
+  });
 
   async function load() {
     loading = true;
@@ -39,15 +48,17 @@
     saving = true;
     onSavingChange(true);
     draft.formError = '';
+    const input = { name: draft.name.trim(), installation_type: draft.installation, description: draft.description.trim() || null };
+    const existingIds = new Set(rows.map(row => row.id));
     try {
-      await client.addService(device.id, { name: draft.name.trim(), installation_type: draft.installation, description: draft.description.trim() || null });
+      await client.addService(device.id, input);
       draft.editing = false;
       await load();
     } catch (e) {
       if (e instanceof HttpError && e.status === 422) draft.formError = 'Controleer de naam, het installatietype en de beschrijving.';
       else if (e instanceof HttpError && e.status === 409) missing = true;
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
-        draft.uncertain = true;
+        draft.uncertain = { existingIds, input };
         await load();
       } else draft.formError = e.message;
     } finally {
@@ -64,7 +75,7 @@
   }}>Services {expanded ? 'verbergen' : 'tonen'}</button>
   {#if expanded}
     {#if admin && draft.uncertain && !missing}
-      <p role="status">Opslaan is niet bevestigd. Controleer of “{draft.name}” in de servicelijst staat.</p>
+      <p role="status">Opslaan is niet bevestigd.</p>
     {/if}
     {#if missing}
       <p role="alert">Het gekozen apparaat bestaat niet meer.</p>
@@ -80,8 +91,13 @@
         {/each}</ul>
       {:else}<p>Nog geen services op dit apparaat.</p>{/if}
       {#if admin && draft.uncertain}
-        <button onclick={() => { draft.uncertain = false; draft.editing = false; }}>Controle afgerond</button>
-        <button onclick={() => { draft.uncertain = false; }}>Service ontbreekt — concept opnieuw openen</button>
+        <p role="status">{#if newMatches.length}
+          Nieuw in de lijst met dezelfde gegevens als “{draft.uncertain.input.name}”: {newMatches.map(row => '#' + row.id).join(', ')}.
+        {:else}
+          Geen nieuwe service met dezelfde gegevens als “{draft.uncertain.input.name}” gevonden.
+        {/if}</p>
+        <button onclick={() => { draft.uncertain = null; draft.editing = false; }}>Controle afgerond</button>
+        <button onclick={() => { draft.uncertain = null; }}>Service ontbreekt — concept opnieuw openen</button>
       {:else if admin && !draft.editing}
         <button onclick={() => { draft.editing = true; draft.name = ''; draft.description = ''; draft.installation = 'systemd'; draft.formError = ''; }}>Service toevoegen</button>
       {/if}
