@@ -17,6 +17,9 @@ function validSubnet(value: unknown, locationId: number): value is Subnet {
     && (row.gateway === null || typeof row.gateway === 'string');
 }
 
+export interface AddressInput { interface: string; subnet_id: number; address: string }
+export interface Address extends AddressInput { id: number }
+
 export interface Device extends Location { location_id: number; hostname: string; ip: string }
 export const installationTypes = {
   systemd: 'systemd',
@@ -117,6 +120,24 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
     },
     async removeSubnet(row: Subnet) {
       await send(`/api/v1/locations/${row.location_id}/subnets/${row.id}?revision=${row.revision}`, {
+        method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
+      }, true);
+    },
+    async addresses(deviceId: number): Promise<Address[]> {
+      const rows = await send(`/api/v1/devices/${deviceId}/addresses`);
+      if (!Array.isArray(rows) || !rows.every(row => row && Number.isSafeInteger(row.id)
+        && Number.isSafeInteger(row.subnet_id) && typeof row.interface === 'string'
+        && typeof row.address === 'string')) throw new Error('Ongeldige adreslijst.');
+      return rows;
+    },
+    async assignAddress(deviceId: number, input: AddressInput) {
+      await send(`/api/v1/devices/${deviceId}/addresses`, {
+        method: 'POST', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      });
+    },
+    async detachAddress(deviceId: number, addressId: number) {
+      await send(`/api/v1/devices/${deviceId}/addresses/${addressId}`, {
         method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
       }, true);
     },

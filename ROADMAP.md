@@ -53,7 +53,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 
 - [x] Bewaar netwerken en subnetten per locatie via de API met naam, CIDR en optioneel VLAN-ID en gateway.
 - [x] Maak netwerken aan, bekijk ze, wijzig ze en verwijder ze via een eigen netwerkpagina. Waarschuw bij bestaande koppelingen.
-- [ ] Koppel IP-adressen aan subnetten en netwerkinterfaces van apparaten. Ondersteun meerdere interfaces per apparaat en signaleer dubbele adressen binnen hetzelfde netwerk.
+- [x] Koppel IP-adressen aan subnetten en netwerkinterfaces van apparaten. Ondersteun meerdere interfaces per apparaat en signaleer dubbele adressen binnen hetzelfde netwerk.
 - [ ] Toon per subnet welke adressen volgens de inventaris bezet of beschikbaar zijn en bij welk apparaat een adres hoort.
 
 Registratie in fase 1 verandert niets aan draaiende services of netwerkapparatuur. Automatische netwerkdetectie via UniFi volgt in fase 6.

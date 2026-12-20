@@ -40,36 +40,41 @@ impl SubnetInput {
         {
             return Err(invalid);
         }
-        let (address, prefix) = self.cidr.split_once('/').ok_or(invalid)?;
-        let network: IpAddr = address.parse().map_err(|_| invalid)?;
-        let prefix: u32 = prefix
-            .parse()
-            .ok()
-            .filter(|_| prefix.bytes().all(|b| b.is_ascii_digit()))
-            .ok_or(invalid)?;
         let gateway = self
             .gateway
             .as_deref()
             .map(str::parse::<IpAddr>)
             .transpose()
             .map_err(|_| invalid)?;
-        let gateway = gateway.unwrap_or(network);
-        let (bits, base, candidate) = match (network, gateway) {
-            (IpAddr::V4(net), IpAddr::V4(ip)) => {
-                (32, u128::from(net.to_bits()), u128::from(ip.to_bits()))
-            }
-            (IpAddr::V6(net), IpAddr::V6(ip)) => (128, net.to_bits(), ip.to_bits()),
-            _ => return Err(invalid),
-        };
-        if prefix > bits {
-            return Err(invalid);
-        }
-        let mask = u128::MAX.checked_shl(bits - prefix).unwrap_or(0);
-        if base & mask != base || candidate & mask != base {
-            return Err(invalid);
-        }
-        Ok(())
+        validate_address(&self.cidr, gateway)
     }
+}
+
+pub(super) fn validate_address(cidr: &str, candidate: Option<IpAddr>) -> Result<(), StatusCode> {
+    let invalid = StatusCode::UNPROCESSABLE_ENTITY;
+    let (address, prefix) = cidr.split_once('/').ok_or(invalid)?;
+    let network: IpAddr = address.parse().map_err(|_| invalid)?;
+    let prefix: u32 = prefix
+        .parse()
+        .ok()
+        .filter(|_| prefix.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or(invalid)?;
+    let gateway = candidate.unwrap_or(network);
+    let (bits, base, candidate) = match (network, gateway) {
+        (IpAddr::V4(net), IpAddr::V4(ip)) => {
+            (32, u128::from(net.to_bits()), u128::from(ip.to_bits()))
+        }
+        (IpAddr::V6(net), IpAddr::V6(ip)) => (128, net.to_bits(), ip.to_bits()),
+        _ => return Err(invalid),
+    };
+    if prefix > bits {
+        return Err(invalid);
+    }
+    let mask = u128::MAX.checked_shl(bits - prefix).unwrap_or(0);
+    if base & mask != base || candidate & mask != base {
+        return Err(invalid);
+    }
+    Ok(())
 }
 
 /// Registreer een subnet bij de locatie.
@@ -98,7 +103,7 @@ pub(crate) async fn create_subnet(
     )
     .bind(id)
     .bind(input.name.trim())
-    .bind(input.cidr)
+    .bind(&input.cidr)
     .bind(input.vlan_id)
     .bind(input.gateway)
     .fetch_one(&mut *tx)
@@ -149,6 +154,7 @@ pub(crate) async fn list_subnets(
         (status=200,description="Registratie gewijzigd",body=Subnet),
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
+        (status=409,description="Gekoppelde adressen verhinderen deze wijziging"),
         (status=412,description="Registratie is inmiddels gewijzigd"),
         (status=428,description="Revisie vereist"),
         (status=404,description="Onbekende registratie op deze locatie"),
@@ -169,7 +175,7 @@ pub(crate) async fn update_subnet(
          WHERE location_id=? AND id=? AND revision=? RETURNING *",
     )
     .bind(input.name.trim())
-    .bind(input.cidr)
+    .bind(&input.cidr)
     .bind(input.vlan_id)
     .bind(input.gateway)
     .bind(id)
@@ -181,6 +187,16 @@ pub(crate) async fn update_subnet(
     let Some(row) = updated else {
         return Err(subnet_mismatch(&mut tx, id, subnet_id).await);
     };
+    let addresses =
+        sqlx::query_scalar::<_, String>("SELECT address FROM device_addresses WHERE subnet_id=?")
+            .bind(subnet_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    for address in addresses {
+        let address = address.parse().map_err(|_| super::INTERNAL)?;
+        validate_address(&input.cidr, Some(address)).map_err(|_| StatusCode::CONFLICT)?;
+    }
     tx.commit().await.map_err(db_error)?;
     Ok(Json(row))
 }
@@ -193,6 +209,7 @@ pub(crate) async fn update_subnet(
         (status=204,description="Registratie verwijderd"),
         (status=401,description="Sessie vereist"),
         (status=403,description="Admin en CSRF-header vereist"),
+        (status=409,description="Gekoppelde adressen verhinderen deze wijziging"),
         (status=412,description="Registratie is inmiddels gewijzigd"),
         (status=428,description="Revisie vereist"),
         (status=404,description="Onbekende registratie op deze locatie"),

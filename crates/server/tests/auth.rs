@@ -592,6 +592,7 @@ async fn inventory_crud_and_permissions() {
             "locations/1",
             "devices/1",
             "devices/1/services",
+            "devices/1/addresses",
             "locations/1/subnets",
         ] {
             assert_eq!(
@@ -602,6 +603,8 @@ async fn inventory_crud_and_permissions() {
             );
         }
         for (method, path) in [
+            ("POST", "devices/1/addresses"),
+            ("DELETE", "devices/1/addresses/1"),
             ("POST", "locations/1/subnets"),
             ("PUT", "locations/1/subnets/1?revision=1"),
             ("DELETE", "locations/1/subnets/1?revision=1"),
@@ -1668,4 +1671,83 @@ async fn subnet_registration_checks_scope_revision_and_network_fields() {
             204
         );
     }
+}
+
+#[tokio::test]
+async fn addresses_are_scoped_atomic_and_individually_detachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("addresses.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    sqlx::raw_sql("INSERT INTO locations(name) VALUES ('Lab'),('Remote');
+        INSERT INTO devices(location_id,name,ip) VALUES (1,'server','192.0.2.1'),(1,'router','192.0.2.2');
+        INSERT INTO subnets(location_id,name,cidr) VALUES (1,'LAN','2001:db8::/64'),(1,'Guest','2001:db8::/64'),(2,'Remote','::/0');")
+        .execute(&pool).await.unwrap();
+    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    let call = |method, path, body| api(&app, method, path, true, &admin, body);
+    let path = "devices/1/addresses";
+    let input = |interface, subnet, address| json!({"interface":interface,"subnet_id":subnet,"address":address});
+    let first = input("eth0", 1, "2001:db8::1");
+    assert_eq!(
+        api(&app, "POST", path, false, &admin, first.clone())
+            .await
+            .status(),
+        403
+    );
+    for invalid in [
+        input("", 1, "2001:db8::1"),
+        input("eth0", 1, "broken"),
+        input("eth0", 1, "::1"),
+        input("eth0", 1, "10.0.0.1"),
+        input("eth0", 3, "::1"),
+    ] {
+        assert_eq!(call("POST", path, invalid).await.status(), 422);
+    }
+    let (a, b) = tokio::join!(call("POST", path, first.clone()), call("POST", path, first));
+    let mut statuses = [a.status().as_u16(), b.status().as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [201, 409]);
+    assert_eq!(
+        call(
+            "POST",
+            "devices/2/addresses",
+            input("eth0", 1, "2001:0db8::1")
+        )
+        .await
+        .status(),
+        409
+    );
+    assert_eq!(
+        call("POST", path, input("eth1", 2, "2001:db8::1"))
+            .await
+            .status(),
+        201
+    );
+    let subnet = "locations/1/subnets/1?revision=1";
+    assert_eq!(
+        call("PUT", subnet, json!({"name":"LAN","cidr":"::/128"}))
+            .await
+            .status(),
+        409
+    );
+    assert_eq!(call("DELETE", subnet, json!(null)).await.status(), 409);
+    assert_eq!(
+        call("DELETE", "devices/2/addresses/1", json!(null))
+            .await
+            .status(),
+        404
+    );
+    assert_eq!(
+        call("DELETE", "devices/1/addresses/1", json!(null))
+            .await
+            .status(),
+        204
+    );
+    assert_eq!(call("DELETE", subnet, json!(null)).await.status(), 204);
+    let response = call("GET", path, json!(null)).await;
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["interface"], "eth1");
 }

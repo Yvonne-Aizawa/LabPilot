@@ -41,6 +41,7 @@
       await load();
     } catch (e) {
       if (e instanceof HttpError && e.status === 422) message = 'Controleer de naam, het netwerkadres met prefixlengte, de VLAN-ID en of de gateway binnen het subnet valt.';
+      else if (original && e instanceof HttpError && e.status === 409) message = 'Een gekoppeld IP-adres valt buiten het nieuwe subnet. Koppel dat adres eerst los.';
       else {
         needsReload = true;
         message = e instanceof HttpError && e.status === 412
