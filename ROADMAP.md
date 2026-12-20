@@ -10,10 +10,10 @@ De schattingen gelden per versie voor één ontwikkelaar die regelmatig Codex ge
 
 | Versie | Fasen | Doel | Indicatie |
 | --- | --- | --- | --- |
-| 0.1 | 0–1 | Fundament en inventarisatie | 1–2 weken |
+| 0.1 | 0–1 | Inventaris van apparaten, services en netwerken | 1–2 weken |
 | 0.2 | 2–3 | Monitoring en Proxmox | 2–4 weken |
 | **0.3** | **4–5** | **Dagelijks beheer** | **3–5 weken** |
-| 0.4 | 6 | Netwerk en meerdere locaties | 2–4 weken |
+| 0.4 | 6 | Netwerkintegraties en meerdere locaties | 2–4 weken |
 | 0.5 | 7–8 | Applicaties, opslag en herstel | 4–8 weken |
 | 0.6 | 9 | Automatische OS-installatie | 3–6 weken |
 | 0.7 | 10 | Cloudproviders en VPS-beheer | 2–4 weken |
@@ -41,12 +41,30 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 ### Fase 1 — Dashboard en inventarisatie
 
 - [x] Voeg locaties en apparaten handmatig toe met hostnaam, IP-adres, labels en notities.
-- [ ] Leg relaties tussen fysieke hosts, VM’s, containers en diensten vast.
+- [ ] Leg relaties tussen fysieke hosts, VM’s en containers vast.
+
+**Services per apparaat**
+
+- [ ] Registreer services per apparaat met naam, installatietype en optionele beschrijving via de API en SQLite ([#57](https://github.com/Yvonne-Aizawa/LabPilot/issues/57)).
+- [ ] Toon services per apparaat en voeg ze toe in de webinterface ([#58](https://github.com/Yvonne-Aizawa/LabPilot/issues/58)).
+- [ ] Wijzig en verwijder serviceregistraties via API en webinterface ([#59](https://github.com/Yvonne-Aizawa/LabPilot/issues/59)).
+
+**Netwerken en IP-adresbeheer (IPAM)**
+
+- [ ] Bewaar netwerken en subnetten per locatie via de API met naam, CIDR en optioneel VLAN-ID en gateway.
+- [ ] Maak netwerken aan, bekijk ze, wijzig ze en verwijder ze via een eigen netwerkpagina. Waarschuw bij bestaande koppelingen.
+- [ ] Koppel IP-adressen aan subnetten en netwerkinterfaces van apparaten. Ondersteun meerdere interfaces per apparaat en signaleer dubbele adressen binnen hetzelfde netwerk.
+- [ ] Toon per subnet welke adressen volgens de inventaris bezet of beschikbaar zijn en bij welk apparaat een adres hoort.
+
+Registratie in fase 1 verandert niets aan draaiende services of netwerkapparatuur. Automatische netwerkdetectie via UniFi volgt in fase 6.
+
+**Dashboard en demo**
+
 - [ ] Controleer bereikbaarheid en toon het tijdstip van de laatste meting.
 - [ ] Bouw een responsive dashboard met filters, groepen en een licht en donker thema.
 - [ ] Lever een demo-omgeving met fictieve apparaten en storingen.
 
-**Praktijktest** — Vind op telefoon en desktop de fysieke host van een gesimuleerde VM en herken een onbereikbaar apparaat.
+**Praktijktest** — Registreer een service op één van twee apparaten en koppel een IP-adres aan een subnet. Controleer na herladen de koppelingen en de adresbezetting. Verwijder de registratie en controleer dat de service blijft draaien. Vind op telefoon en desktop de fysieke host van een gesimuleerde VM en herken een onbereikbaar apparaat.
 
 ## v0.2 — Monitoring en Proxmox
 
