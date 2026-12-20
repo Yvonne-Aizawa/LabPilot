@@ -5,7 +5,14 @@ export interface Identity { username: string; role: string }
 
 export interface Location { revision: number; id: number; name: string; labels: string; notes: string }
 export interface Device extends Location { location_id: number; hostname: string; ip: string }
-export const installationTypes = { systemd: 'systemd', docker_compose: 'Docker Compose', other: 'Overig' } as const;
+export const installationTypes = {
+  systemd: 'systemd',
+  docker_compose: 'Docker Compose',
+  lxc: 'LXC',
+  vm: 'Virtuele machine (VM)',
+  docker_container: 'Docker Container',
+  other: 'Overig'
+} as const;
 export interface ServiceInput { name: string; installation_type: keyof typeof installationTypes; description: string | null }
 export interface Service extends ServiceInput { revision: number; id: number; device_id: number }
 

@@ -88,6 +88,17 @@ async fn docs_use_local_specification() {
 #[tokio::test]
 async fn inventory_specification_includes_crud_and_location_conflict() {
     let spec = json_body("/api/v1/openapi.json").await;
+    assert_eq!(
+        spec["components"]["schemas"]["InstallationType"]["enum"],
+        json!([
+            "systemd",
+            "docker_compose",
+            "lxc",
+            "vm",
+            "docker_container",
+            "other"
+        ])
+    );
     for resource in ["locations", "devices"] {
         let collection = format!("/api/v1/{resource}");
         let item = format!("{collection}/{{id}}");

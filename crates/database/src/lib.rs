@@ -47,6 +47,68 @@ mod tests {
     use std::fs;
 
     #[tokio::test]
+    async fn service_type_upgrade_preserves_registrations_and_id_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("services.db").display());
+        let migrations = dir.path().join("migrations");
+        fs::create_dir(&migrations).unwrap();
+        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().to_str().unwrap() < "0012" {
+                fs::copy(entry.path(), migrations.join(entry.file_name())).unwrap();
+            }
+        }
+        let previous = Migrator::new(migrations.as_path()).await.unwrap();
+        let pool = open_with_migrations(&url, &previous).await.unwrap();
+        pool.execute(
+            "INSERT INTO locations (name) VALUES ('Lab');
+             INSERT INTO devices (id, location_id, name, hostname) VALUES (9, 1, 'Host', 'host');
+             INSERT INTO services (id, device_id, name, installation_type, description, revision)
+             VALUES (42, 9, 'Monitor', 'other', 'Legacy', 7), (50, 9, 'Old', 'systemd', NULL, 1);
+             DELETE FROM services WHERE id = 50;",
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let pool = open(&url).await.unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM services INDEXED BY services_device_name
+             WHERE id=42 AND device_id=9 AND name='Monitor' AND installation_type='other'
+             AND description='Legacy' AND revision=7",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+        let insert =
+            "INSERT INTO services (device_id, name, installation_type) VALUES (9, 'New', ?)";
+        assert!(sqlx::query(insert)
+            .bind("unknown")
+            .execute(&pool)
+            .await
+            .is_err());
+        assert_eq!(
+            sqlx::query(insert)
+                .bind("lxc")
+                .execute(&pool)
+                .await
+                .unwrap()
+                .last_insert_rowid(),
+            51
+        );
+        pool.execute("DELETE FROM devices WHERE id=9")
+            .await
+            .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM services")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
     async fn inventory_upgrade_preserves_existing_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("jobs.db").display());
