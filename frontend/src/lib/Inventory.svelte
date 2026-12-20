@@ -11,11 +11,11 @@
   let loading = $state(true);
   let loaded = $state(false);
   let busy = $state(false);
-  let pendingServiceSaves = $state(0);
-  const inventoryLocked = $derived(busy || pendingServiceSaves > 0);
+  let pendingSaves = $state(0);
+  const inventoryLocked = $derived(busy || pendingSaves > 0);
 
-  function serviceSavingChanged(saving: boolean) {
-    pendingServiceSaves += saving ? 1 : -1;
+  function savingChanged(saving: boolean) {
+    pendingSaves += saving ? 1 : -1;
   }
 
   let error = $state('');
@@ -250,8 +250,8 @@
         <div class="device">
           <h4>{device.name}</h4>
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
-          <DeviceAddresses {client} {device} admin={admin && !uncertain && !inventoryLocked} />
-          <DeviceServices bind:draft={serviceDrafts[device.id]} {inventoryLocked} refreshInventory={() => { if (!inventoryLocked) void load(); }} onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
+          <DeviceAddresses {client} {device} {inventoryLocked} onSavingChange={savingChanged} admin={admin && !uncertain} />
+          <DeviceServices bind:draft={serviceDrafts[device.id]} {inventoryLocked} refreshInventory={() => { if (!inventoryLocked) void load(); }} onSavingChange={savingChanged} {client} {device} admin={admin && !uncertain && !busy} />
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}
           {#if admin && !uncertain}<div class="actions"><button disabled={inventoryLocked} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>

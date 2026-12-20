@@ -161,12 +161,17 @@ for (const outcome of [412, 404, 'verbinding verbroken']) {
   });
 }
 
-test('twee apparaatinterfaces blijven na herladen afzonderlijk los te koppelen', async ({ page }) => {
+/** @param {import("@playwright/test").Page} page */
+async function addressInventory(page) {
   await session(page, 'admin');
   const device = { ...location, id: 8, location_id: 2, name: 'Server', hostname: 'server.lab', ip: '192.0.2.1' };
   await page.route('**/api/v1/devices', route => route.fulfill({ json: [device] }));
   await page.route('**/api/v1/devices/8/services', route => route.fulfill({ json: [] }));
-  await page.route('**/api/v1/locations/2/subnets', route => route.fulfill({ json: [subnet] }));
+  await page.route('**/api/v1/locations/2/subnets', route => route.fulfill({ json: [{ ...subnet, vlan_id: 10 }, { ...subnet, id: 4, vlan_id: 20 }] }));
+}
+
+test('twee apparaatinterfaces blijven na herladen afzonderlijk los te koppelen', async ({ page }) => {
+  await addressInventory(page);
   /** @type {import('../src/lib/api/index').Address[]} */
   let addresses = [];
   await page.route('**/api/v1/devices/8/addresses', route => {
@@ -184,17 +189,74 @@ test('twee apparaatinterfaces blijven na herladen afzonderlijk los te koppelen',
   const interfaces = page.getByRole('button', { name: 'Netwerkinterfaces' });
   await interfaces.click();
   const panel = page.getByRole('region', { name: 'Netwerkinterfaces van Server' });
-  for (const [iface, ip] of [['eth0', '10.0.0.2'], ['eth1', '10.0.0.3']]) {
+  for (const [iface, ip, label] of [
+    ['eth0', '10.0.0.2', '#3 — Opslag (10.0.0.0/24) · VLAN 10'],
+    ['eth1', '10.0.0.3', '#4 — Opslag (10.0.0.0/24) · VLAN 20']
+  ]) {
     await panel.getByLabel('Interfacenaam').fill(iface);
-    await panel.getByLabel('Subnet').selectOption({ label: 'Opslag (10.0.0.0/24)' });
+    await panel.getByLabel('Subnet').selectOption({ label });
     await panel.getByLabel('IP-adres', { exact: true }).fill(ip);
     await panel.getByRole('button', { name: 'Koppelen', exact: true }).click();
-    await expect(panel.getByText(iface + ' · ' + ip, { exact: false })).toBeVisible();
+    await expect(panel.getByText(iface + ' · ' + ip + ' · ' + label, { exact: false })).toBeVisible();
   }
   await page.reload();
   await interfaces.click();
   await panel.getByRole('button', { name: 'Loskoppelen' }).first().click();
   await expect(panel.getByText(/eth0 ·/)).toHaveCount(0);
-  await expect(panel.getByText(/eth1 · 10.0.0.3 · Opslag/)).toBeVisible();
+  await expect(panel.getByText(/eth1 · 10.0.0.3 · #4 — Opslag/)).toBeVisible();
   await expect(page.getByText(/server.lab · 192.0.2.1/)).toBeVisible();
 });
+
+for (const operation of ['assign', 'detach', 'refresh']) {
+  test(`inventaris blijft vergrendeld tijdens ${operation}`, async ({ page }) => {
+    await addressInventory(page);
+    const row = { id: 1, interface: 'eth0', subnet_id: 3, address: '10.0.0.2' };
+    let detached = false;
+    const pending = Promise.withResolvers();
+    await page.route('**/devices/8/addresses', async route => {
+      if (route.request().method() === 'POST') {
+        await pending.promise;
+        return route.fulfill({ status: 409 });
+      }
+      if (detached) await pending.promise;
+      return route.fulfill({ json: detached ? [] : [row] });
+    });
+    await page.route('**/devices/8/addresses/1', async route => {
+      if (operation === 'detach') {
+        await pending.promise;
+        return route.fulfill({ status: 500 });
+      }
+      detached = true;
+      return route.fulfill({ status: 204 });
+    });
+    await page.goto('/');
+    const toggle = page.getByRole('button', { name: 'Netwerkinterfaces' });
+    await toggle.click();
+    const panel = page.getByRole('region', { name: 'Netwerkinterfaces van Server' });
+    const address = panel.getByLabel('IP-adres', { exact: true });
+    if (operation === 'assign') {
+      await panel.getByLabel('Interfacenaam').fill('eth1');
+      await panel.getByLabel('Subnet').selectOption('4');
+      await address.fill('10.0.0.3');
+      await panel.getByRole('button', { name: 'Koppelen', exact: true }).click();
+    } else {
+      await panel.getByRole('button', { name: 'Loskoppelen' }).click();
+      if (operation === 'refresh') await expect(panel.getByRole('button', { name: 'Loskoppelen' })).toHaveCount(0);
+    }
+    const edit = page.getByRole('button', { name: 'Apparaat wijzigen' });
+    await expect(edit).toBeDisabled();
+    await expect(toggle).toBeDisabled();
+    pending.resolve(undefined);
+    await expect(edit).toBeEnabled();
+    if (operation === 'assign') {
+      await expect(panel.getByRole('alert')).toContainText('al gekoppeld');
+      await expect(address).toHaveValue('10.0.0.3');
+      await expect(panel.getByLabel('Subnet')).toHaveValue('4');
+    } else if (operation === 'detach') {
+      await expect(panel.getByRole('alert')).toContainText('Herlaad de adressen');
+      await expect(panel.getByRole('button', { name: 'Loskoppelen' })).toBeEnabled();
+    } else {
+      await expect(panel.getByText('Geen gekoppelde adressen.')).toBeVisible();
+    }
+  });
+}
