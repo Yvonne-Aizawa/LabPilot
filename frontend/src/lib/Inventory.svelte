@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DeviceAddresses from './DeviceAddresses.svelte';
   import DeviceServices, { createServiceDraft } from './DeviceServices.svelte';
   import { onMount, tick } from 'svelte';
   import { HttpError, type Collection, type createClient, type Location, type Device } from './api/index';
@@ -155,7 +156,8 @@
         error = 'Een andere beheerder heeft dit record gewijzigd. Vernieuw de gegevens om je concept te vergelijken.';
       } else if (form === 'devices' && e instanceof HttpError && e.status === 409) {
         location_id = undefined;
-        error = 'De gekozen locatie bestaat niet meer. Vernieuw de locaties en kies een andere locatie.';
+        error = id === undefined ? 'De gekozen locatie bestaat niet meer. Vernieuw de locaties en kies een andere locatie.'
+          : 'De gekozen locatie bestaat niet meer of het apparaat heeft nog gekoppelde IP-adressen. Controleer de locatie en koppel adressen los voordat je het apparaat verplaatst.';
         refreshNeeded = true;
       } else if (e instanceof HttpError && e.status === 422) {
         error = form === 'devices' ? 'Controleer de hostnaam en het IP-adres.' : 'Controleer de naam, labels en notities.';
@@ -248,6 +250,7 @@
         <div class="device">
           <h4>{device.name}</h4>
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
+          <DeviceAddresses {client} {device} admin={admin && !uncertain && !inventoryLocked} />
           <DeviceServices bind:draft={serviceDrafts[device.id]} {inventoryLocked} refreshInventory={() => { if (!inventoryLocked) void load(); }} onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}

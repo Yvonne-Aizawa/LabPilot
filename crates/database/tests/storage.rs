@@ -141,6 +141,19 @@ async fn device_type_and_service_migrations_preserve_inventory() {
     db.execute(include_str!("../../../migrations/0010_device_services.sql"))
         .await
         .unwrap();
+    for migration in [
+        include_str!("../../../migrations/0011_service_revision.sql"),
+        include_str!("../../../migrations/0012_service_installation_types.sql"),
+        include_str!("../../../migrations/0013_location_subnets.sql"),
+        include_str!("../../../migrations/0014_device_addresses.sql"),
+    ] {
+        db.execute(migration).await.unwrap();
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_addresses")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
     let kind: DeviceType = sqlx::query_scalar(
         "SELECT device_type FROM devices WHERE id=42 AND location_id=9 AND name='NAS'
          AND hostname='nas.lab' AND ip='::1' AND labels='backup' AND notes='Rack 2' AND revision=7",

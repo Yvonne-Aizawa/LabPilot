@@ -160,3 +160,41 @@ for (const outcome of [412, 404, 'verbinding verbroken']) {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 }
+
+test('twee apparaatinterfaces blijven na herladen afzonderlijk los te koppelen', async ({ page }) => {
+  await session(page, 'admin');
+  const device = { ...location, id: 8, location_id: 2, name: 'Server', hostname: 'server.lab', ip: '192.0.2.1' };
+  await page.route('**/api/v1/devices', route => route.fulfill({ json: [device] }));
+  await page.route('**/api/v1/devices/8/services', route => route.fulfill({ json: [] }));
+  await page.route('**/api/v1/locations/2/subnets', route => route.fulfill({ json: [subnet] }));
+  /** @type {import('../src/lib/api/index').Address[]} */
+  let addresses = [];
+  await page.route('**/api/v1/devices/8/addresses', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: addresses });
+    const row = { ...route.request().postDataJSON(), id: addresses.length + 1 };
+    addresses.push(row);
+    return route.fulfill({ status: 201, json: row });
+  });
+  await page.route('**/api/v1/devices/8/addresses/1', route => {
+    expect(route.request().method()).toBe('DELETE');
+    addresses = addresses.filter(row => row.id !== 1);
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/');
+  const interfaces = page.getByRole('button', { name: 'Netwerkinterfaces' });
+  await interfaces.click();
+  const panel = page.getByRole('region', { name: 'Netwerkinterfaces van Server' });
+  for (const [iface, ip] of [['eth0', '10.0.0.2'], ['eth1', '10.0.0.3']]) {
+    await panel.getByLabel('Interfacenaam').fill(iface);
+    await panel.getByLabel('Subnet').selectOption({ label: 'Opslag (10.0.0.0/24)' });
+    await panel.getByLabel('IP-adres', { exact: true }).fill(ip);
+    await panel.getByRole('button', { name: 'Koppelen', exact: true }).click();
+    await expect(panel.getByText(iface + ' · ' + ip, { exact: false })).toBeVisible();
+  }
+  await page.reload();
+  await interfaces.click();
+  await panel.getByRole('button', { name: 'Loskoppelen' }).first().click();
+  await expect(panel.getByText(/eth0 ·/)).toHaveCount(0);
+  await expect(panel.getByText(/eth1 · 10.0.0.3 · Opslag/)).toBeVisible();
+  await expect(page.getByText(/server.lab · 192.0.2.1/)).toBeVisible();
+});
