@@ -4,6 +4,19 @@ export interface Version { version: string }
 export interface Identity { username: string; role: string }
 
 export interface Location { revision: number; id: number; name: string; labels: string; notes: string }
+export interface SubnetInput { name: string; cidr: string; vlan_id: number | null; gateway: string | null }
+export interface Subnet extends SubnetInput { id: number; revision: number; location_id: number }
+
+function validSubnet(value: unknown, locationId: number): value is Subnet {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return Number.isSafeInteger(row.id) && row.location_id === locationId
+    && typeof row.revision === 'number' && Number.isSafeInteger(row.revision) && row.revision > 0
+    && typeof row.name === 'string' && typeof row.cidr === 'string'
+    && (row.vlan_id === null || Number.isSafeInteger(row.vlan_id))
+    && (row.gateway === null || typeof row.gateway === 'string');
+}
+
 export interface Device extends Location { location_id: number; hostname: string; ip: string }
 export const installationTypes = {
   systemd: 'systemd',
@@ -87,6 +100,26 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
   return {
     locations: () => list<Location>('locations'),
     devices: () => list<Device>('devices'),
+    async subnets(locationId: number): Promise<Subnet[]> {
+      const rows = await send(`/api/v1/locations/${locationId}/subnets`);
+      if (!Array.isArray(rows) || !rows.every(row => validSubnet(row, locationId))) throw new Error('Ongeldige subnetlijst.');
+      return rows;
+    },
+    async saveSubnet(locationId: number, input: SubnetInput, original: Subnet | null) {
+      const suffix = original ? `/${original.id}?revision=${original.revision}` : '';
+      const row = await send(`/api/v1/locations/${locationId}/subnets${suffix}`, {
+        method: original ? 'PUT' : 'POST',
+        headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      });
+      if (!validSubnet(row, locationId) || (original && (row.id !== original.id || row.revision !== original.revision + 1))) throw new Error('Ongeldige subnetregistratie.');
+      return row;
+    },
+    async removeSubnet(row: Subnet) {
+      await send(`/api/v1/locations/${row.location_id}/subnets/${row.id}?revision=${row.revision}`, {
+        method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
+      }, true);
+    },
     async services(deviceId: number): Promise<Service[]> {
       const rows = await send(`/api/v1/devices/${deviceId}/services`);
       if (!Array.isArray(rows) || !rows.every(row => validService(row, deviceId))) throw new Error('Ongeldige servicelijst.');
