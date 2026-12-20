@@ -151,6 +151,51 @@ curl -fsS http://127.0.0.1:8081/api/v1/version
 
 Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u caddy`. Voor toegang op afstand kun je de loopbackpoort via SSH doorsturen. Gebruik bij publicatie een HTTPS-proxy en stel `LABPILOT_SECURE_COOKIE=true` in voor de backend. Gebruik daarvoor de Compose-variabele of een systemd-drop-in met `Environment=LABPILOT_SECURE_COOKIE=true` onder `[Service]`. Hermaak de Compose-container of herlaad systemd en herstart de service.
 
+## Native installatie bijwerken met ./update.sh
+
+Voer `./update.sh` uit als gewone gebruiker vanuit een schone checkout van `main`, met toegang tot `origin` en sudo. Gebruik de installatiepaden hierboven en de bestaande Rust-toolchain uit `rust-toolchain.toml`. Sluit beheeropdrachten die de database kunnen wijzigen. Zorg voor ruimte voor de build, een volledige back-up en een herstelkopie. Bij een eigen Caddy-adres geef je de bereikbare origin inclusief schema op:
+
+```sh
+LABPILOT_WEB_ADDRESS=https://labpilot.example.nl ./update.sh
+```
+
+Het script vergrendelt de update voor de hele host, haalt `origin/main` op en werkt de lokale branch via fast-forward bij. De build draait terwijl LabPilot beschikbaar blijft. Daarna stopt het script de backend en kopieert het de hele datamap, binary, webmap en unit met behoud van rechten. Noteer het getoonde pad onder `/var/backups/labpilot/`. Het bestand `compleet` markeert een voltooide kopie. Bewaar de bijbehorende master.key afzonderlijk op beveiligde opslag.
+
+Het script publiceert de nieuwe webmap, binary en basisunit. Caddy, systemd-drop-ins en de sleutel blijven op hun bestaande pad. Na de start controleert het script via Caddy de healthrespons en vergelijkt het de startpagina met het geïnstalleerde bestand. Een mislukte back-up leidt tot een herstart van de oude installatie. Bij een fout vanaf publicatie zet het script de complete oude installatie inclusief database terug en controleert het de herstart. Beide foutpaden geven een foutcode. Controleer na succes ook het inloggen en de bestaande providergegevens.
+
+### Handmatig herstel uit een updateback-up
+
+Gebruik na een afgebroken update of mislukt automatisch herstel de gemelde complete back-up met de bijbehorende bestaande sleutel. Sluit andere schrijvers en wacht tot het updatescript is afgesloten. Vul het juiste pad in en voer dit blok uit in Bash. De vervangen onderdelen blijven in privémappen naast de oorspronkelijke paden staan.
+
+```bash
+(
+  set -eu
+  backup=/var/backups/labpilot/update.VUL_HIER_IN
+  sudo test -f "$backup/compleet"
+  sudo systemctl stop labpilot.service
+  restore() {
+    local reserve
+    reserve=$(sudo mktemp -d "$2-herstel.XXXXXXXX")
+    sudo cp -aT "$backup/$1" "$reserve/kopie"
+    if sudo test -e "$2"; then sudo mv -T "$2" "$reserve/vervangen"; fi
+    sudo mv -T "$reserve/kopie" "$2"
+  }
+  restore data /var/lib/labpilot
+  restore server /usr/local/bin/labpilot-server
+  restore web /srv/labpilot
+  restore unit /etc/systemd/system/labpilot.service
+  sudo systemctl daemon-reload
+  if systemctl is-failed --quiet labpilot.service; then sudo systemctl reset-failed labpilot.service; fi
+  sudo systemctl start labpilot.service
+  url=${LABPILOT_WEB_ADDRESS:-http://127.0.0.1:8081}
+  curl --retry 5 --retry-connrefused --max-time 3 -fsS "${url%/}/health"
+  set -o pipefail
+  curl --max-time 3 -fsS "${url%/}/" | cmp /srv/labpilot/index.html -
+)
+```
+
+Bewaar de back-up bij elke fout. Controleer na herstel het bestaande account en de gebruikersgegevens voordat je tijdelijke herstelmappen opruimt. Voer de gesimuleerde upgrade- en herstelproeven als gewone gebruiker uit met `bash deploy/test-update.sh`.
+
 ## Back-up, upgrade en herstel
 
 1. Stop voor een koude back-up alle schrijvers met `docker compose stop` of `sudo systemctl stop labpilot`. Sluit ook eventuele beheeropdrachten. Kopieer de **hele datamap** inclusief eventuele SQLite-WAL- en SHM-bestanden naar een nieuwe privéback-upmap. Kopieer native als root `/var/lib/labpilot` met behoud van rechten.
@@ -173,7 +218,7 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
    Elke poging vereist een nieuwe doelmap `data`. Mislukt de kopie, beschouw de gedeeltelijke back-up als onbruikbaar en kies voor de volgende poging een nieuwe privéback-upmap.
 
 2. Bewaar de bijbehorende 32-byte sleutel afzonderlijk op beveiligde opslag. Gebruik bij Compose `$LABPILOT_STATE/keys/master.key`, bij systemd `/etc/labpilot/master.key`. Noteer release, datum en welke sleutelkopie bij de database hoort. Beperk ook toegang tot de database-back-up omdat deze account- en sessiegegevens bevat.
-3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Voer native het volledige bouw- en installatieblok onder ‘Native installatie met systemd’ uit. Vervang pas als dit slaagt de unit en het LabPilot-siteblok door de versies uit dezelfde release. Herhaal beide configuratiecontroles en voer `sudo systemctl daemon-reload && sudo systemctl restart labpilot` uit. Pas daarna de proxyconfiguratie toe volgens ‘Caddy-configuratie toepassen’. De backend migreert vóór het openen van de poort. Controleer health, versie en inloggen met het bestaande account.
+3. Bouw voor een upgrade vanuit de nieuwe release. Gebruik voor Compose dezelfde projectnaam, datamap en sleutel en voer `docker compose up --build --wait` uit. Gebruik voor de bestaande native installatie `./update.sh` zoals hierboven beschreven.
 4. Stop bij herstel de Compose-services met `docker compose stop`. Stop bij native herstel op een gedeelde host alleen de backend met `sudo systemctl stop labpilot` en laat Caddy draaien. Op een host die uitsluitend LabPilot bedient, stop je beide services met `sudo systemctl stop labpilot caddy`. Bewaar de huidige datamap en sleutel op een aparte plek. Zet de volledige datamap terug in een leeg doel en herstel de bijbehorende sleutel op het oorspronkelijke pad. Gebruik voor Compose de ingestelde UID/GID en native `labpilot:labpilot`. Zet beide privémappen op 0700 en het sleutelbestand op 0600. Gebruik bij terugdraaien de release van de back-up.
 
    - **Compose.** Voer vanuit de bronmap van die release met de oorspronkelijke projectnaam `docker compose up --build --force-recreate --wait` uit. Zo worden beide images opnieuw gebouwd en wordt de herstelde sleutel opnieuw aangekoppeld.
