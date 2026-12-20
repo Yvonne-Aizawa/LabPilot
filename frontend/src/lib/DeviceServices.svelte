@@ -1,14 +1,22 @@
-<script lang="ts">
-  import { HttpError, installationTypes, type createClient, type Device, type Service, type ServiceInput } from './api/index';
+<script module lang="ts">
+  import type { ServiceInput } from './api/index';
 
-  let { client, device, admin, inventoryLocked, refreshInventory, onSavingChange }: { client: ReturnType<typeof createClient>; device: Device; admin: boolean; inventoryLocked: boolean; refreshInventory: () => void; onSavingChange: (saving: boolean) => void } = $props();
-  let expanded = $state(false), loading = $state(false), saving = $state(false), editing = $state(false);
+  export function createServiceDraft() {
+    return {
+      editing: false, uncertain: false, formError: '',
+      name: '', description: '', installation: 'systemd' as ServiceInput['installation_type']
+    };
+  }
+</script>
+
+<script lang="ts">
+  import { HttpError, installationTypes, type createClient, type Device, type Service } from './api/index';
+
+  let { client, device, draft = $bindable(), admin, inventoryLocked, refreshInventory, onSavingChange }: { client: ReturnType<typeof createClient>; device: Device; draft: ReturnType<typeof createServiceDraft>; admin: boolean; inventoryLocked: boolean; refreshInventory: () => void; onSavingChange: (saving: boolean) => void } = $props();
+  let expanded = $state(false), loading = $state(false), saving = $state(false);
   let missing = $state(false);
-  let uncertain = $state(false);
   let rows = $state<Service[]>([]);
-  let loadError = $state(''), formError = $state('');
-  let name = $state(''), description = $state('');
-  let installation = $state<ServiceInput['installation_type']>('systemd');
+  let loadError = $state('');
 
   async function load() {
     loading = true;
@@ -23,25 +31,25 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!admin || !editing || missing || uncertain || saving || loading || loadError) return;
-    if (!name.trim()) {
-      formError = 'Vul een geldige naam in.';
+    if (!admin || !draft.editing || missing || draft.uncertain || saving || loading || loadError) return;
+    if (!draft.name.trim()) {
+      draft.formError = 'Vul een geldige naam in.';
       return;
     }
     saving = true;
     onSavingChange(true);
-    formError = '';
+    draft.formError = '';
     try {
-      await client.addService(device.id, { name: name.trim(), installation_type: installation, description: description.trim() || null });
-      editing = false;
+      await client.addService(device.id, { name: draft.name.trim(), installation_type: draft.installation, description: draft.description.trim() || null });
+      draft.editing = false;
       await load();
     } catch (e) {
-      if (e instanceof HttpError && e.status === 422) formError = 'Controleer de naam, het installatietype en de beschrijving.';
+      if (e instanceof HttpError && e.status === 422) draft.formError = 'Controleer de naam, het installatietype en de beschrijving.';
       else if (e instanceof HttpError && e.status === 409) missing = true;
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
-        uncertain = true;
+        draft.uncertain = true;
         await load();
-      } else formError = e.message;
+      } else draft.formError = e.message;
     } finally {
       saving = false;
       onSavingChange(false);
@@ -55,12 +63,12 @@
     if (expanded && !missing) void load();
   }}>Services {expanded ? 'verbergen' : 'tonen'}</button>
   {#if expanded}
-    {#if admin && uncertain && !missing}
-      <p role="status">Opslaan is niet bevestigd. Controleer of “{name}” in de servicelijst staat.</p>
+    {#if admin && draft.uncertain && !missing}
+      <p role="status">Opslaan is niet bevestigd. Controleer of “{draft.name}” in de servicelijst staat.</p>
     {/if}
     {#if missing}
       <p role="alert">Het gekozen apparaat bestaat niet meer.</p>
-      <button disabled={inventoryLocked} onclick={refreshInventory}>{editing && admin ? 'Concept sluiten en inventaris vernieuwen' : 'Inventaris vernieuwen'}</button>
+      <button disabled={inventoryLocked} onclick={refreshInventory}>{draft.editing && admin ? 'Concept sluiten en inventaris vernieuwen' : 'Inventaris vernieuwen'}</button>
     {:else if loading}<p role="status">Services laden…</p>
     {:else if loadError}<p role="alert">{loadError}</p><button onclick={load}>Services opnieuw laden</button>
     {:else}
@@ -71,25 +79,25 @@
           </li>
         {/each}</ul>
       {:else}<p>Nog geen services op dit apparaat.</p>{/if}
-      {#if admin && uncertain}
-        <button onclick={() => { uncertain = false; editing = false; }}>Controle afgerond</button>
-        <button onclick={() => { uncertain = false; }}>Service ontbreekt — concept opnieuw openen</button>
-      {:else if admin && !editing}
-        <button onclick={() => { editing = true; name = ''; description = ''; installation = 'systemd'; formError = ''; }}>Service toevoegen</button>
+      {#if admin && draft.uncertain}
+        <button onclick={() => { draft.uncertain = false; draft.editing = false; }}>Controle afgerond</button>
+        <button onclick={() => { draft.uncertain = false; }}>Service ontbreekt — concept opnieuw openen</button>
+      {:else if admin && !draft.editing}
+        <button onclick={() => { draft.editing = true; draft.name = ''; draft.description = ''; draft.installation = 'systemd'; draft.formError = ''; }}>Service toevoegen</button>
       {/if}
     {/if}
-    {#if admin && editing && (!uncertain || missing)}
+    {#if admin && draft.editing && (!draft.uncertain || missing)}
       <form onsubmit={save}>
         <fieldset disabled={saving || loading || missing}>
           <legend>Service toevoegen aan {device.name} (#{device.id})</legend>
-          <label>Naam<input bind:value={name} required /></label>
-          <label>Installatietype<select bind:value={installation}>
+          <label>Naam<input bind:value={draft.name} required /></label>
+          <label>Installatietype<select bind:value={draft.installation}>
             {#each Object.entries(installationTypes) as [value, label]}<option {value}>{label}</option>{/each}
           </select></label>
-          <label>Beschrijving (optioneel)<textarea bind:value={description}></textarea></label>
-          {#if formError}<p role="alert">{formError}</p>{/if}
+          <label>Beschrijving (optioneel)<textarea bind:value={draft.description}></textarea></label>
+          {#if draft.formError}<p role="alert">{draft.formError}</p>{/if}
           <button disabled={!!loadError}>Opslaan</button>
-          {#if !missing}<button type="button" onclick={() => editing = false}>Annuleren</button>{/if}
+          {#if !missing}<button type="button" onclick={() => draft.editing = false}>Annuleren</button>{/if}
         </fieldset>
       </form>
     {/if}

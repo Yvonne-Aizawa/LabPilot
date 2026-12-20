@@ -374,7 +374,7 @@ async function mockServiceInventory(page) {
     services.push(row);
     return route.fulfill({ status: 201, json: row });
   });
-  return { user, services };
+  return { user, services, devices };
 }
 
 test('services blijven na herladen bij het gekozen apparaat op mobiel', async ({ page }) => {
@@ -498,9 +498,18 @@ test('inventaris wacht op alle serviceaanvragen en de lijstverversing', async ({
 
 for (const missingOn of ['GET', 'POST']) {
   test('inventaris vernieuwen na verwijderd apparaat bij ' + missingOn, async ({ page }) => {
-    await mockServiceInventory(page);
+    const { devices } = await mockServiceInventory(page);
     await page.goto('/');
     const nova = page.getByRole('region', { name: 'Services van Nova' });
+    const atlas = page.getByRole('region', { name: 'Services van Atlas' });
+    await atlas.getByText('Services tonen').click();
+    await atlas.getByText('Service toevoegen').click();
+    await atlas.getByLabel('Naam').fill('Back-up');
+    await atlas.getByLabel('Installatietype').selectOption('docker_compose');
+    await atlas.getByLabel('Beschrijving').fill('Nachtelijke kopie');
+    await page.route('**/devices/1/services', route => route.fulfill({ status: 422 }), { times: 1 });
+    await atlas.getByText('Opslaan').click();
+    await expect(atlas.getByRole('alert')).toContainText('Controleer de naam');
     let requests = 0;
     await page.route('**/devices/2/services', route => {
       if (route.request().method() !== missingOn) return route.fallback();
@@ -525,9 +534,14 @@ for (const missingOn of ['GET', 'POST']) {
       await expect(nova.getByLabel('Installatietype')).toHaveValue('docker_compose');
       await expect(nova.getByLabel('Beschrijving')).toHaveValue('Concept');
     }
-    await page.route('**/api/v1/devices', route => route.fulfill({ json: [] }));
+    devices.splice(1, 1);
     await nova.getByRole('button', { name: /inventaris vernieuwen/i }).click();
-    await expect(page.getByText('Nog geen apparaten op deze locatie.')).toBeVisible();
+    await atlas.getByText('Services tonen').click();
+    await expect(nova).toHaveCount(0);
+    await expect(atlas.getByLabel('Naam')).toHaveValue('Back-up');
+    await expect(atlas.getByLabel('Installatietype')).toHaveValue('docker_compose');
+    await expect(atlas.getByLabel('Beschrijving')).toHaveValue('Nachtelijke kopie');
+    await expect(atlas.getByRole('alert')).toContainText('Controleer de naam');
     expect(requests).toBe(1);
   });
 }

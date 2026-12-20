@@ -1,11 +1,12 @@
 <script lang="ts">
-  import DeviceServices from './DeviceServices.svelte';
+  import DeviceServices, { createServiceDraft } from './DeviceServices.svelte';
   import { onMount, tick } from 'svelte';
   import { HttpError, type Collection, type createClient, type Location, type Device } from './api/index';
 
   let { client, admin }: { client: ReturnType<typeof createClient>; admin: boolean } = $props();
   let locations = $state<Location[]>([]);
   let devices = $state<Device[]>([]);
+  let serviceDrafts = $state<Record<number, ReturnType<typeof createServiceDraft>>>({});
   let loading = $state(true);
   let loaded = $state(false);
   let busy = $state(false);
@@ -74,6 +75,9 @@
         stale = false;
       }
       locations = nextLocations;
+      serviceDrafts = Object.fromEntries(nextDevices.map(device => [
+        device.id, serviceDrafts[device.id] ?? createServiceDraft()
+      ]));
       devices = nextDevices;
       if (form === 'devices' && !locations.some(loc => loc.id === location_id)) {
         location_id = undefined;
@@ -244,7 +248,7 @@
         <div class="device">
           <h4>{device.name}</h4>
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
-          <DeviceServices {inventoryLocked} refreshInventory={() => { if (!inventoryLocked) void load(); }} onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
+          <DeviceServices bind:draft={serviceDrafts[device.id]} {inventoryLocked} refreshInventory={() => { if (!inventoryLocked) void load(); }} onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}
           {#if admin && !uncertain}<div class="actions"><button disabled={inventoryLocked} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>
