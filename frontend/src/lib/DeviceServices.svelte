@@ -58,7 +58,9 @@
       if (e instanceof HttpError && e.status === 422) draft.formError = 'Controleer de naam, het installatietype en de beschrijving.';
       else if (e instanceof HttpError && e.status === 409) missing = true;
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
-        draft.uncertain = { existingIds, input };
+        // Rust's str::trim() uses Unicode White_Space when storing the submitted name.
+        const storedName = input.name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+        draft.uncertain = { existingIds, input: { ...input, name: storedName } };
         await load();
       } else draft.formError = e.message;
     } finally {

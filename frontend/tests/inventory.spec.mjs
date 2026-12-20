@@ -436,10 +436,10 @@ for (const committed of [true, false]) {
     const nova = page.getByRole('region', { name: 'Services van Nova' });
     await nova.getByText('Services tonen').click();
     await nova.getByText('Service toevoegen').click();
-    await nova.getByLabel('Naam').fill('Back-up');
+    await nova.getByLabel('Naam').fill(committed ? '\u0085Back-up' : 'Back-up');
     await page.route('**/devices/2/services', route => route.fulfill({ status: 503 }), { times: 1 });
     await page.route('**/devices/2/services', route => {
-      if (committed) services.push({ ...route.request().postDataJSON(), device_id: 2, id: 2 });
+      if (committed) services.push({ ...route.request().postDataJSON(), name: 'Back-up', device_id: 2, id: 2 });
       return route.abort();
     }, { times: 1 });
     await nova.getByLabel('Naam').press('Enter');
