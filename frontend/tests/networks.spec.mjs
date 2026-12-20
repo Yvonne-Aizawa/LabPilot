@@ -126,3 +126,37 @@ test('annuleren na een verouderde wijziging behoudt de herlaadinstructie', async
   await expect(remove).toBeEnabled();
   await expect(instruction).toHaveCount(0);
 });
+
+for (const outcome of [412, 404, 'verbinding verbroken']) {
+  test(`verwijderen bij ${outcome} vereist herladen van de subnetlijst`, async ({ page }) => {
+    await session(page, 'admin');
+    let rows = [subnet];
+    await page.route('**/locations/2/subnets', route => route.fulfill({ json: rows }));
+    await page.route('**/subnets/3?revision=1', route => {
+      expect(route.request().method()).toBe('DELETE');
+      rows = outcome === 412 ? [{ ...subnet, name: 'Archief', revision: 2 }] : [];
+      return typeof outcome === 'number' ? route.fulfill({ status: outcome }) : route.abort();
+    });
+    await page.goto('/');
+    await page.getByRole('link', { name: 'Netwerken' }).click();
+    const remove = page.getByRole('button', { name: 'Verwijderen' });
+    const add = page.getByRole('button', { name: 'Subnet toevoegen' });
+    page.once('dialog', dialog => dialog.accept());
+    await remove.click();
+    await expect(page.getByRole('alert')).toContainText('Herlaad de pagina');
+    await expect(page.getByRole('heading', { name: subnet.name })).toBeVisible();
+    await expect(remove).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Wijzigen' })).toBeDisabled();
+    await expect(add).toBeDisabled();
+
+    await page.reload();
+    if (outcome === 412) {
+      await expect(page.getByRole('heading', { name: 'Archief' })).toBeVisible();
+      await expect(remove).toBeEnabled();
+    } else {
+      await expect(page.getByText('Nog geen subnetten op deze locatie.')).toBeVisible();
+    }
+    await expect(add).toBeEnabled();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+}

@@ -58,9 +58,12 @@
       await client.removeSubnet(row);
       rows = rows.filter(item => item.id !== row.id);
     } catch (e) {
-      message = e instanceof HttpError && e.status === 409
-        ? 'Dit subnet heeft nog koppelingen. Verwijder eerst de koppelingen.'
-        : 'Verwijderen is mislukt. Herlaad de pagina en controleer de registratie.';
+      if (e instanceof HttpError && e.status === 409) {
+        message = 'Dit subnet heeft nog koppelingen. Verwijder eerst de koppelingen.';
+      } else {
+        needsReload = true;
+        message = 'Verwijderen is niet bevestigd. Herlaad de pagina en controleer de registratie.';
+      }
     } finally { busy = false; }
   }
 </script>
