@@ -86,18 +86,48 @@ export validation=0
 sh "$tmp/dedicated"
 test "$(cat "$log")" = 'systemctl restart caddy'
 
+# Even an executable partial download must never run after curl fails.
+block 'https://sh.rustup.rs' > "$tmp/install-rustup"
+cat > "$tmp/bin/curl" <<'STUB'
+#!/bin/sh
+echo 'echo "$*" >> "$log"; exit "$installer_status"'
+exit "$download_status"
+STUB
+chmod +x "$tmp/bin/curl"
+mkdir "$tmp/downloads"
+for scenario in download installer success; do
+    export download_status=0 installer_status=0
+    case "$scenario" in
+        download) download_status=6 ;;
+        installer) installer_status=42 ;;
+    esac
+    : > "$log"
+    status=0
+    TMPDIR="$tmp/downloads" sh "$tmp/install-rustup" || status=$?
+    if [[ $scenario == download ]]; then
+        test "$status" = "$download_status"
+        test ! -s "$log"
+    else
+        test "$status" = "$installer_status"
+        test "$(cat "$log")" = '-y --default-toolchain none'
+    fi
+    test -z "$(ls -A "$tmp/downloads")"
+done
+
 # Reuse a release checkout containing old artifacts and fail each build in turn.
-block 'bash .propr/setup.sh' > "$tmp/build-install"
-mkdir -p "$tmp/checkout"/{.propr,target/release,frontend/build}
+block 'cargo build --release --locked -p labpilot-server' > "$tmp/build-install"
+mkdir -p "$tmp/checkout"/{target/release,frontend/build}
 cd "$tmp/checkout"
 touch target/release/labpilot-server frontend/build/index.html
-echo 'exit 0' > .propr/setup.sh
-echo 'exit "$rust_status"' > .propr/cargo.sh
+cat > "$tmp/bin/cargo" <<'STUB'
+#!/bin/sh
+exit "$rust_status"
+STUB
 cat > "$tmp/bin/npm" <<'STUB'
 #!/bin/sh
 if [ "$1" = run ]; then exit "$frontend_status"; fi
 STUB
-chmod +x "$tmp/bin/npm"
+chmod +x "$tmp/bin/cargo" "$tmp/bin/npm"
 for build in rust frontend; do
     export rust_status=0 frontend_status=0
     if [[ $build == rust ]]; then rust_status=1; else frontend_status=1; fi

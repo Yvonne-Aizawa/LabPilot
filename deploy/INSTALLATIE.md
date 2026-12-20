@@ -25,7 +25,13 @@ Genereer de sleutel uitsluitend bij een nieuwe installatie. Typ het gekozen wach
 Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief service), OpenSSL, curl, een C-compiler en Node.js volgens `frontend/package.json`. Installeer Rustup eenmalig als gewone gebruiker:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+(
+  set -e
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs > "$installer"
+  sh "$installer" -y --default-toolchain none
+)
 ```
 
 Laad na een geslaagde installatie de Cargo-omgeving in de huidige shell:
