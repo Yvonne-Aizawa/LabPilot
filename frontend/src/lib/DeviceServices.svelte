@@ -1,8 +1,9 @@
 <script lang="ts">
   import { HttpError, installationTypes, type createClient, type Device, type Service, type ServiceInput } from './api/index';
 
-  let { client, device, admin, onSavingChange }: { client: ReturnType<typeof createClient>; device: Device; admin: boolean; onSavingChange: (saving: boolean) => void } = $props();
+  let { client, device, admin, inventoryLocked, refreshInventory, onSavingChange }: { client: ReturnType<typeof createClient>; device: Device; admin: boolean; inventoryLocked: boolean; refreshInventory: () => void; onSavingChange: (saving: boolean) => void } = $props();
   let expanded = $state(false), loading = $state(false), saving = $state(false), editing = $state(false);
+  let missing = $state(false);
   let uncertain = $state(false);
   let rows = $state<Service[]>([]);
   let loadError = $state(''), formError = $state('');
@@ -13,13 +14,16 @@
     loading = true;
     loadError = '';
     try { rows = await client.services(device.id); }
-    catch (e) { loadError = e instanceof Error ? e.message : 'Services laden is mislukt.'; }
+    catch (e) {
+      if (e instanceof HttpError && e.status === 404) missing = true;
+      else loadError = e instanceof Error ? e.message : 'Services laden is mislukt.';
+    }
     finally { loading = false; }
   }
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!admin || !editing || uncertain || saving || loading || loadError) return;
+    if (!admin || !editing || missing || uncertain || saving || loading || loadError) return;
     if (!name.trim()) {
       formError = 'Vul een geldige naam in.';
       return;
@@ -33,7 +37,7 @@
       await load();
     } catch (e) {
       if (e instanceof HttpError && e.status === 422) formError = 'Controleer de naam, het installatietype en de beschrijving.';
-      else if (e instanceof HttpError && e.status === 409) formError = 'Het gekozen apparaat bestaat niet meer.';
+      else if (e instanceof HttpError && e.status === 409) missing = true;
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
         uncertain = true;
         await load();
@@ -48,13 +52,16 @@
 <section aria-label={'Services van ' + device.name}>
   <button aria-expanded={expanded} disabled={loading || saving} onclick={() => {
     expanded = !expanded;
-    if (expanded) void load();
+    if (expanded && !missing) void load();
   }}>Services {expanded ? 'verbergen' : 'tonen'}</button>
   {#if expanded}
-    {#if admin && uncertain}
+    {#if admin && uncertain && !missing}
       <p role="status">Opslaan is niet bevestigd. Controleer of “{name}” in de servicelijst staat.</p>
     {/if}
-    {#if loading}<p role="status">Services laden…</p>
+    {#if missing}
+      <p role="alert">Het gekozen apparaat bestaat niet meer.</p>
+      <button disabled={inventoryLocked} onclick={refreshInventory}>{editing && admin ? 'Concept sluiten en inventaris vernieuwen' : 'Inventaris vernieuwen'}</button>
+    {:else if loading}<p role="status">Services laden…</p>
     {:else if loadError}<p role="alert">{loadError}</p><button onclick={load}>Services opnieuw laden</button>
     {:else}
       {#if rows.length}
@@ -71,18 +78,18 @@
         <button onclick={() => { editing = true; name = ''; description = ''; installation = 'systemd'; formError = ''; }}>Service toevoegen</button>
       {/if}
     {/if}
-    {#if admin && editing && !uncertain}
+    {#if admin && editing && (!uncertain || missing)}
       <form onsubmit={save}>
-        <fieldset disabled={saving || loading}>
+        <fieldset disabled={saving || loading || missing}>
           <legend>Service toevoegen aan {device.name} (#{device.id})</legend>
-          <label>Naam<input bind:value={name} maxlength="120" required /></label>
+          <label>Naam<input bind:value={name} required /></label>
           <label>Installatietype<select bind:value={installation}>
             {#each Object.entries(installationTypes) as [value, label]}<option {value}>{label}</option>{/each}
           </select></label>
-          <label>Beschrijving (optioneel)<textarea bind:value={description} maxlength="2000"></textarea></label>
+          <label>Beschrijving (optioneel)<textarea bind:value={description}></textarea></label>
           {#if formError}<p role="alert">{formError}</p>{/if}
           <button disabled={!!loadError}>Opslaan</button>
-          <button type="button" onclick={() => editing = false}>Annuleren</button>
+          {#if !missing}<button type="button" onclick={() => editing = false}>Annuleren</button>{/if}
         </fieldset>
       </form>
     {/if}

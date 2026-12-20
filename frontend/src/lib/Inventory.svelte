@@ -244,7 +244,7 @@
         <div class="device">
           <h4>{device.name}</h4>
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
-          <DeviceServices onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
+          <DeviceServices {inventoryLocked} refreshInventory={() => { if (!inventoryLocked) void load(); }} onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}
           {#if admin && !uncertain}<div class="actions"><button disabled={inventoryLocked} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>

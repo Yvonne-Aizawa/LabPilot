@@ -480,16 +480,69 @@ test('inventaris wacht op alle serviceaanvragen en de lijstverversing', async ({
   const post = Promise.withResolvers();
   await page.route('**/devices/2/services', async route => {
     await post.promise;
-    await route.fulfill({ status: 422 });
+    await route.fulfill({ status: 409 });
   }, { times: 1 });
   await atlas.getByText('Opslaan').click();
   await expect(atlas.getByText('Services laden…')).toBeVisible();
   await nova.getByText('Opslaan').click();
   post.resolve(undefined);
-  await expect(nova.getByRole('alert')).toContainText('Controleer');
+  const refreshInventory = nova.getByRole('button', { name: 'Concept sluiten en inventaris vernieuwen' });
+  await expect(refreshInventory).toBeDisabled();
   const edit = page.getByRole('button', { name: 'Locatie wijzigen' });
   await expect(edit).toBeDisabled();
   refresh.resolve(undefined);
   await expect(atlas.getByRole('listitem')).toContainText('Monitor');
   await expect(edit).toBeEnabled();
+  await expect(refreshInventory).toBeEnabled();
+});
+
+for (const missingOn of ['GET', 'POST']) {
+  test('inventaris vernieuwen na verwijderd apparaat bij ' + missingOn, async ({ page }) => {
+    await mockServiceInventory(page);
+    await page.goto('/');
+    const nova = page.getByRole('region', { name: 'Services van Nova' });
+    let requests = 0;
+    await page.route('**/devices/2/services', route => {
+      if (route.request().method() !== missingOn) return route.fallback();
+      requests++;
+      return route.fulfill({ status: missingOn === 'GET' ? 404 : 409 });
+    });
+    await nova.getByText('Services tonen').click();
+    if (missingOn === 'POST') {
+      await nova.getByText('Service toevoegen').click();
+      await nova.getByLabel('Naam').fill('Monitor');
+      await nova.getByLabel('Installatietype').selectOption('docker_compose');
+      await nova.getByLabel('Beschrijving').fill('Concept');
+      await nova.getByText('Opslaan').click();
+      await expect(nova.getByText('Opslaan')).toBeDisabled();
+      await nova.locator('form').dispatchEvent('submit');
+    }
+    await expect(nova.getByRole('alert')).toContainText('bestaat niet meer');
+    await nova.getByText('Services verbergen').click();
+    await nova.getByText('Services tonen').click();
+    if (missingOn === 'POST') {
+      await expect(nova.getByLabel('Naam')).toHaveValue('Monitor');
+      await expect(nova.getByLabel('Installatietype')).toHaveValue('docker_compose');
+      await expect(nova.getByLabel('Beschrijving')).toHaveValue('Concept');
+    }
+    await page.route('**/api/v1/devices', route => route.fulfill({ json: [] }));
+    await nova.getByRole('button', { name: /inventaris vernieuwen/i }).click();
+    await expect(page.getByText('Nog geen apparaten op deze locatie.')).toBeVisible();
+    expect(requests).toBe(1);
+  });
+}
+
+test('service accepteert aanvullende Unicode-tekens op beide lengtegrenzen', async ({ page }) => {
+  const { services } = await mockServiceInventory(page);
+  await page.goto('/');
+  const nova = page.getByRole('region', { name: 'Services van Nova' });
+  await nova.getByText('Services tonen').click();
+  await nova.getByText('Service toevoegen').click();
+  const name = 'a'.repeat(119) + '🧪';
+  const description = 'b'.repeat(1999) + '🧪';
+  await nova.getByLabel('Naam').fill(name);
+  await nova.getByLabel('Beschrijving').fill(description);
+  await nova.getByText('Opslaan').click();
+  await expect(nova.getByRole('listitem')).toBeVisible();
+  expect(services[0]).toMatchObject({ name, description });
 });
