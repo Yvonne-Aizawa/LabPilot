@@ -46,7 +46,7 @@ De checklist beschrijft gepland werk. Vink een taak af zodra de implementatie en
 **Services per apparaat**
 
 - [x] Registreer services per apparaat met naam, installatietype en optionele beschrijving via de API en SQLite ([#57](https://github.com/Yvonne-Aizawa/LabPilot/issues/57)).
-- [ ] Toon services per apparaat en voeg ze toe in de webinterface ([#58](https://github.com/Yvonne-Aizawa/LabPilot/issues/58)).
+- [x] Toon services per apparaat en voeg ze toe in de webinterface ([#58](https://github.com/Yvonne-Aizawa/LabPilot/issues/58)).
 - [ ] Wijzig en verwijder serviceregistraties via API en webinterface ([#59](https://github.com/Yvonne-Aizawa/LabPilot/issues/59)).
 
 **Netwerken en IP-adresbeheer (IPAM)**

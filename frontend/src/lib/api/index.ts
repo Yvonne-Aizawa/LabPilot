@@ -5,6 +5,18 @@ export interface Identity { username: string; role: string }
 
 export interface Location { revision: number; id: number; name: string; labels: string; notes: string }
 export interface Device extends Location { location_id: number; hostname: string; ip: string }
+export const installationTypes = { systemd: 'systemd', docker_compose: 'Docker Compose', other: 'Overig' } as const;
+export interface ServiceInput { name: string; installation_type: keyof typeof installationTypes; description: string | null }
+export interface Service extends ServiceInput { id: number; device_id: number }
+
+function validService(value: unknown, deviceId: number): value is Service {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return Number.isSafeInteger(row.id) && row.device_id === deviceId && typeof row.name === 'string'
+    && typeof row.installation_type === 'string' && Object.hasOwn(installationTypes, row.installation_type)
+    && (row.description === null || typeof row.description === 'string');
+}
+
 export type Collection = 'locations' | 'devices';
 
 export class HttpError extends Error {
@@ -67,6 +79,19 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
   return {
     locations: () => list<Location>('locations'),
     devices: () => list<Device>('devices'),
+    async services(deviceId: number): Promise<Service[]> {
+      const rows = await send(`/api/v1/devices/${deviceId}/services`);
+      if (!Array.isArray(rows) || !rows.every(row => validService(row, deviceId))) throw new Error('Ongeldige servicelijst.');
+      return rows;
+    },
+    async addService(deviceId: number, input: ServiceInput) {
+      const row = await send(`/api/v1/devices/${deviceId}/services`, {
+        method: 'POST', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      });
+      if (!validService(row, deviceId)) throw new Error('Ongeldige serviceregistratie.');
+      return row;
+    },
     async remove(collection: Collection, id: number, revision: number) {
       await send(`/api/v1/${collection}/${id}?revision=${revision}`, {
         method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
