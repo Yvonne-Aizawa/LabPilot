@@ -49,7 +49,7 @@
     {#if loaded}
       {#each rows as row (row.id)}
         {@const subnet = subnets.find(item => item.id === row.subnet_id)}
-        <p>{row.interface} · {row.address} · {subnet ? subnetLabel(subnet) : '#' + row.subnet_id}
+        <p class="address"><span>{row.interface} · {row.address} · {subnet ? subnetLabel(subnet) : '#' + row.subnet_id}</span>
           {#if admin}<button disabled={busy || inventoryLocked} onclick={() => refresh(() => client.detachAddress(device.id, row.id))}>Loskoppelen</button>{/if}
         </p>
       {:else}<p>Geen gekoppelde adressen.</p>{/each}
@@ -62,10 +62,34 @@
               {#each subnets as subnet (subnet.id)}<option value={subnet.id}>{subnetLabel(subnet)}</option>{/each}
             </select></label>
             <label>IP-adres <input required bind:value={address} /></label>
-            <button>Koppelen</button>
+            <button type="submit">Koppelen</button>
           </fieldset>
         </form>
       {:else if admin}<p>Registreer eerst een subnet bij deze locatie.</p>{/if}
     {/if}
   </section>
 {/if}
+
+<style>
+  section { margin: .7rem 0; overflow-wrap: anywhere; }
+  .address { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+  fieldset {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    align-items: end;
+    gap: .7rem;
+    min-width: 0;
+    margin: 0;
+    border: 0;
+    padding: 0;
+  }
+  legend { margin-bottom: .7rem; }
+  label { display: grid; min-width: 0; gap: .25rem; font-weight: 600; }
+  input, select { width: 100%; min-width: 0; padding: .65rem; font: inherit; border: 1px solid #83988d; border-radius: .4rem; }
+  button { font: inherit; color: #184a40; background: #e8efe9; border: 0; border-radius: .45rem; padding: .65rem .8rem; cursor: pointer; }
+  button[aria-expanded] { display: block; margin-top: .7rem; }
+  button[type="submit"] { justify-self: start; color: white; background: #184a40; }
+  :focus-visible { outline: 3px solid #28644e; outline-offset: 3px; }
+  :disabled:is(button, input, select) { opacity: .65; cursor: wait; }
+  [role="alert"] { color: #8a3320; }
+</style>
