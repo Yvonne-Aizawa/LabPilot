@@ -14,6 +14,7 @@ pub(crate) fn reads() -> Router<Auth> {
         .route("/api/v1/locations/{id}", get(get_location))
         .route("/api/v1/devices", get(list_devices))
         .route("/api/v1/devices/{id}", get(get_device))
+        .route("/api/v1/devices/{id}/services", get(list_services))
 }
 
 pub(crate) fn writes() -> Router<Auth> {
@@ -24,6 +25,7 @@ pub(crate) fn writes() -> Router<Auth> {
             put(update_location).delete(delete_location),
         )
         .route("/api/v1/devices", post(create_device))
+        .route("/api/v1/devices/{id}/services", post(create_service))
         .route(
             "/api/v1/devices/{id}",
             put(update_device).delete(delete_device),
@@ -518,4 +520,104 @@ pub(crate) async fn delete_device(
     }
     tx.commit().await.map_err(db_error)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize, Serialize, ToSchema, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(rename_all = "snake_case")]
+enum InstallationType {
+    Systemd,
+    DockerCompose,
+    Other,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ServiceInput {
+    #[schema(min_length = 1, max_length = 120)]
+    name: String,
+    installation_type: InstallationType,
+    #[schema(max_length = 2000)]
+    description: Option<String>,
+}
+
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
+pub(crate) struct Service {
+    id: i64,
+    device_id: i64,
+    name: String,
+    installation_type: InstallationType,
+    description: Option<String>,
+}
+
+/// Registreer een service op het apparaat.
+#[utoipa::path(
+    post, path="/api/v1/devices/{id}/services",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path),("X-LabPilot-CSRF"=String,Header,description="Verplicht: 1")),
+    request_body=ServiceInput,
+    responses(
+        (status=201,description="Service geregistreerd",body=Service),
+        (status=401,description="Sessie vereist"),
+        (status=403,description="Admin en CSRF-header vereist"),
+        (status=409,description="Het gekozen apparaat bestaat niet meer"),
+        (status=422,description="Ongeldige inventarisvelden"),
+    )
+)]
+pub(crate) async fn create_service(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+    Json(input): Json<ServiceInput>,
+) -> Result<(StatusCode, Json<Service>), StatusCode> {
+    if !valid_fields(
+        &input.name,
+        "",
+        input.description.as_deref().unwrap_or_default(),
+    ) {
+        return Err(StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    let service = sqlx::query_as(
+        "INSERT INTO services (device_id, name, installation_type, description)
+         VALUES (?, ?, ?, ?) RETURNING *",
+    )
+    .bind(id)
+    .bind(input.name.trim())
+    .bind(input.installation_type)
+    .bind(input.description)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok((StatusCode::CREATED, Json(service)))
+}
+
+/// Lees de geregistreerde services van het apparaat.
+#[utoipa::path(
+    get, path="/api/v1/devices/{id}/services",
+    params(("labpilot_session"=String,Cookie),("id"=i64,Path)),
+    responses(
+        (status=200,description="Services op naam gesorteerd",body=[Service]),
+        (status=401,description="Sessie vereist"),
+        (status=404,description="Onbekend apparaat"),
+    )
+)]
+pub(crate) async fn list_services(
+    State(state): State<Auth>,
+    Path(id): Path<i64>,
+) -> Result<Json<Vec<Service>>, StatusCode> {
+    let mut tx = state.pool.begin().await.map_err(db_error)?;
+    sqlx::query("SELECT id FROM devices WHERE id=?")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db_error)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let services =
+        sqlx::query_as("SELECT * FROM services WHERE device_id=? ORDER BY name COLLATE NOCASE, id")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Json(services))
 }

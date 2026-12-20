@@ -586,7 +586,13 @@ async fn inventory_crud_and_permissions() {
             201
         );
         let cookie = login_cookie(&app, role, "secret").await;
-        for path in ["locations", "devices", "locations/1", "devices/1"] {
+        for path in [
+            "locations",
+            "devices",
+            "locations/1",
+            "devices/1",
+            "devices/1/services",
+        ] {
             assert_eq!(
                 api(&app, "GET", path, false, &cookie, json!(null))
                     .await
@@ -594,6 +600,13 @@ async fn inventory_crud_and_permissions() {
                 200
             );
         }
+        let service = json!({"name":"ProPR","installation_type":"systemd"});
+        assert_eq!(
+            api(&app, "POST", "devices/1/services", true, &cookie, service)
+                .await
+                .status(),
+            403
+        );
         assert_eq!(
             api(&app, "DELETE", "devices/1", true, &cookie, json!(null))
                 .await
@@ -1254,4 +1267,132 @@ async fn user_and_inventory_responses_follow_sqlite_commits() {
             .status(),
         401
     );
+}
+
+#[tokio::test]
+async fn service_registration_is_persistent_and_scoped_to_the_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("services.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    let first = "devices/1/services";
+    let second = "devices/2/services";
+    let missing = "devices/99/services";
+    let service =
+        json!({"name":" ProPR ","installation_type":"docker_compose","description":"Build server"});
+    for (method, path, csrf, cookie, input, status) in [
+        (
+            "POST",
+            "locations",
+            true,
+            admin.as_str(),
+            json!({"name":"Lab"}),
+            201,
+        ),
+        (
+            "POST",
+            "devices",
+            true,
+            &admin,
+            json!({"name":"One","location_id":1,"hostname":"one"}),
+            201,
+        ),
+        (
+            "POST",
+            "devices",
+            true,
+            &admin,
+            json!({"name":"Two","location_id":1,"hostname":"two"}),
+            201,
+        ),
+        ("GET", first, false, "", json!(null), 401),
+        ("POST", first, true, "", service.clone(), 401),
+        ("POST", first, false, &admin, service.clone(), 403),
+        (
+            "POST",
+            first,
+            true,
+            &admin,
+            json!({"name":" ","installation_type":"systemd"}),
+            422,
+        ),
+        (
+            "POST",
+            first,
+            true,
+            &admin,
+            json!({"name":"ProPR","installation_type":"unknown"}),
+            422,
+        ),
+        ("POST", missing, true, &admin, service.clone(), 409),
+        ("GET", missing, false, &admin, json!(null), 404),
+        ("POST", first, true, &admin, service, 201),
+        (
+            "POST",
+            first,
+            true,
+            &admin,
+            json!({"name":"agent","installation_type":"systemd"}),
+            201,
+        ),
+        (
+            "POST",
+            second,
+            true,
+            &admin,
+            json!({"name":"app","installation_type":"other"}),
+            201,
+        ),
+    ] {
+        assert_eq!(
+            api(&app, method, path, csrf, cookie, input).await.status(),
+            status,
+            "{method} {path}"
+        );
+    }
+    drop(app);
+    pool.close().await;
+
+    let pool = labpilot_database::open(&url).await.unwrap();
+    let app = routes(pool.clone(), false);
+    for (path, expected) in [
+        (
+            first,
+            json!([
+                {"id":2,"device_id":1,"name":"agent","installation_type":"systemd","description":null},
+                {"id":1,"device_id":1,"name":"ProPR","installation_type":"docker_compose","description":"Build server"}
+            ]),
+        ),
+        (
+            second,
+            json!([{"id":3,"device_id":2,"name":"app","installation_type":"other","description":null}]),
+        ),
+    ] {
+        let response = api(&app, "GET", path, false, &admin, json!(null)).await;
+        assert_eq!(response.status(), 200);
+        let rows: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+        assert_eq!(rows, expected);
+    }
+    assert_eq!(
+        api(
+            &app,
+            "DELETE",
+            "devices/1?revision=1",
+            true,
+            &admin,
+            json!(null)
+        )
+        .await
+        .status(),
+        204
+    );
+    let remaining: Vec<i64> = sqlx::query_scalar("SELECT device_id FROM services")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, vec![2]);
 }
