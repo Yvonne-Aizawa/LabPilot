@@ -592,12 +592,32 @@ async fn inventory_crud_and_permissions() {
             "locations/1",
             "devices/1",
             "devices/1/services",
+            "locations/1/subnets",
         ] {
             assert_eq!(
                 api(&app, "GET", path, false, &cookie, json!(null))
                     .await
                     .status(),
                 200
+            );
+        }
+        for (method, path) in [
+            ("POST", "locations/1/subnets"),
+            ("PUT", "locations/1/subnets/1?revision=1"),
+            ("DELETE", "locations/1/subnets/1?revision=1"),
+        ] {
+            assert_eq!(
+                api(
+                    &app,
+                    method,
+                    path,
+                    true,
+                    &cookie,
+                    json!({"name":"LAN","cidr":"10.0.0.0/8"})
+                )
+                .await
+                .status(),
+                403
             );
         }
         let service = json!({"name":"ProPR","installation_type":"systemd"});
@@ -1533,4 +1553,119 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
         .await
         .unwrap();
     assert_eq!(remaining, vec![2]);
+}
+
+#[tokio::test]
+async fn subnet_registration_checks_scope_revision_and_network_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("subnets.db").display());
+    let pool = labpilot_database::open(&url).await.unwrap();
+    init_admin(&pool, "admin", "secret".into()).await.unwrap();
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let admin = login_cookie(&app, "admin", "secret").await;
+    for name in ["West", "East"] {
+        assert_eq!(
+            api(
+                &app,
+                "POST",
+                "locations",
+                true,
+                &admin,
+                json!({"name":name})
+            )
+            .await
+            .status(),
+            201
+        );
+    }
+    let collection = "locations/1/subnets";
+    let record = "locations/1/subnets/1?revision=1";
+    let lan =
+        json!({"name":" LAN ","cidr":"192.168.1.0/24","gateway":"192.168.1.1","vlan_id":4094});
+    for (field, value) in [
+        ("cidr", json!("192.168.1.2/24")),
+        ("cidr", json!("::/129")),
+        ("cidr", json!("invalid")),
+        ("cidr", json!("192.168.1.0/33")),
+        ("name", json!(" ")),
+        ("vlan_id", json!(4095)),
+        ("vlan_id", json!(0)),
+        ("gateway", json!("::1")),
+        ("gateway", json!("192.168.2.1")),
+        ("gateway", json!("invalid")),
+    ] {
+        let mut input = lan.clone();
+        input[field] = value;
+        assert_eq!(
+            api(&app, "POST", collection, true, &admin, input)
+                .await
+                .status(),
+            422
+        );
+    }
+    for (method, path, csrf, cookie, expected) in [
+        ("GET", collection, false, "", 401),
+        ("POST", collection, false, admin.as_str(), 403),
+        ("POST", "locations/99/subnets", true, &admin, 409),
+        ("GET", "locations/99/subnets", false, &admin, 404),
+        ("POST", collection, true, &admin, 201),
+        ("DELETE", "locations/1?revision=1", true, &admin, 409),
+        ("PUT", "locations/2/subnets/1?revision=1", true, &admin, 404),
+        (
+            "DELETE",
+            "locations/2/subnets/1?revision=1",
+            true,
+            &admin,
+            404,
+        ),
+        ("PUT", "locations/1/subnets/1", true, &admin, 428),
+    ] {
+        assert_eq!(
+            api(&app, method, path, csrf, cookie, lan.clone())
+                .await
+                .status(),
+            expected,
+            "{method} {path}"
+        );
+    }
+    let ipv6 = json!({"name":" LAN ","cidr":"2001:db8::/64","gateway":"2001:db8::1"});
+    assert_eq!(
+        api(&app, "PUT", record, true, &admin, ipv6.clone())
+            .await
+            .status(),
+        200
+    );
+    for method in ["PUT", "DELETE"] {
+        assert_eq!(
+            api(&app, method, record, true, &admin, ipv6.clone())
+                .await
+                .status(),
+            412
+        );
+    }
+    drop(app);
+    pool.close().await;
+    let app = routes(labpilot_database::open(&url).await.unwrap(), false);
+    for (path, expected) in [
+        (
+            collection,
+            json!([{"id":1,"location_id":1,"name":"LAN","revision":2,"cidr":"2001:db8::/64","gateway":"2001:db8::1","vlan_id":null}]),
+        ),
+        ("locations/2/subnets", json!([])),
+    ] {
+        let response = api(&app, "GET", path, false, &admin, json!(null)).await;
+        assert_eq!(response.status(), 200);
+        let rows: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+        assert_eq!(rows, expected);
+    }
+    for path in ["locations/1/subnets/1?revision=2", "locations/1?revision=1"] {
+        assert_eq!(
+            api(&app, "DELETE", path, true, &admin, json!(null))
+                .await
+                .status(),
+            204
+        );
+    }
 }

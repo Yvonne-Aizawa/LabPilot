@@ -126,7 +126,7 @@ async fn inventory_specification_includes_crud_and_location_conflict() {
         (
             "/api/v1/locations/{id}",
             "delete",
-            "De locatie bevat nog apparaten",
+            "De locatie bevat nog apparaten of subnetten",
         ),
         (
             "/api/v1/devices",
@@ -143,5 +143,29 @@ async fn inventory_specification_includes_crud_and_location_conflict() {
             spec["paths"][path][method]["responses"]["409"]["description"],
             description
         );
+    }
+}
+
+#[tokio::test]
+async fn subnet_contract_documents_collection_and_revisioned_writes() {
+    let spec = json_body("/api/v1/openapi.json").await;
+    let collection = &spec["paths"]["/api/v1/locations/{id}/subnets"];
+    let item = &spec["paths"]["/api/v1/locations/{id}/subnets/{subnet_id}"];
+    assert_eq!(collection["get"]["operationId"], "list_subnets");
+    assert_eq!(collection["post"]["operationId"], "create_subnet");
+    for method in ["put", "delete"] {
+        let operation = &item[method];
+        assert!(operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "revision" && p["in"] == "query" && p["required"] == true));
+        for status in ["403", "404", "412", "428"] {
+            assert!(operation["responses"][status].is_object());
+        }
+    }
+    let schema = &spec["components"]["schemas"]["SubnetInput"];
+    for field in ["name", "cidr", "vlan_id", "gateway"] {
+        assert!(schema["properties"][field].is_object());
     }
 }
