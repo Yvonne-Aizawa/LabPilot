@@ -10,6 +10,7 @@
   let navigationButton: HTMLButtonElement;
   let accountButton: HTMLButtonElement;
 
+  let navigation: HTMLElement;
   let dashboardLink: HTMLAnchorElement;
   const mobileQuery = '(max-width: 40rem)';
 
@@ -17,7 +18,7 @@
     const mobile = window.matchMedia(mobileQuery);
     function layoutChanged() {
       if (mobile.matches) {
-        if (menu !== 'navigation' && document.activeElement === dashboardLink) navigationButton.focus();
+        if (menu !== 'navigation' && navigation.contains(document.activeElement)) navigationButton.focus();
         return;
       }
       if (menu === 'navigation') menu = null;
@@ -44,11 +45,10 @@
         if (!event.relatedTarget && !window.matchMedia(mobileQuery).matches) dashboardLink.focus();
       }}
       aria-expanded={menu === 'navigation'} onclick={() => menu = menu === 'navigation' ? null : 'navigation'}>Menu</button>
-    <nav id="navigation" aria-label="Hoofdnavigatie" class:expanded={menu === 'navigation'}>
+    <nav bind:this={navigation} onfocusout={(event) => {
+      if (!event.relatedTarget && menu !== 'navigation' && window.matchMedia(mobileQuery).matches) navigationButton.focus();
+    }} id="navigation" aria-label="Hoofdnavigatie" class:expanded={menu === 'navigation'}>
       <a bind:this={dashboardLink} href="/" aria-current={title === 'Dashboard' ? 'page' : undefined}
-        onblur={(event) => {
-          if (!event.relatedTarget && menu !== 'navigation' && window.matchMedia(mobileQuery).matches) navigationButton.focus();
-        }}
         onclick={() => { if (menu === 'navigation') close(); }}>Dashboard</a>
       <a href="/?pagina=netwerken" aria-current={title === 'Netwerken' ? 'page' : undefined}
         onclick={() => { if (menu === 'navigation') close(); }}>Netwerken</a>

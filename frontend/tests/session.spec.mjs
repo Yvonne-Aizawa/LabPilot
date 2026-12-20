@@ -245,6 +245,29 @@ test('op mobiel kan de gebruiker een mislukte statuscontrole herhalen en uitlogg
   await expect(page.getByRole('heading', { name: 'Dashboard' })).toHaveCount(0);
 });
 
+test('Netwerken toont een mislukte uitlogpoging bij een actieve sessie', async ({ page }) => {
+  await page.route('**/api/v1/auth/me', route =>
+    route.fulfill({ json: { username: 'demo', role: 'viewer' } }));
+  await page.route('**/api/v1/auth/logout', route => route.fulfill({ status: 500 }));
+  await page.goto('/?pagina=netwerken');
+  await page.getByRole('button', { name: 'Account' }).click();
+  await page.getByRole('button', { name: 'Uitloggen' }).click();
+  const alert = page.getByRole('alert').filter({ hasText: 'Uitloggen is mislukt' });
+  await expect(alert).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Netwerken', exact: true })).toBeVisible();
+});
+
+test('inklapbare navigatie verplaatst focus van Netwerken naar Menu', async ({ page }) => {
+  await page.setViewportSize({ width: 641, height: 800 });
+  await page.route('**/api/v1/auth/me', route =>
+    route.fulfill({ json: { username: 'demo', role: 'viewer' } }));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Dashboard' }).press('Tab');
+  await expect(page.getByRole('link', { name: 'Netwerken' })).toBeFocused();
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(page.getByRole('button', { name: 'Menu' })).toBeFocused();
+});
+
 for (const focus of ['Menu', 'Dashboard']) {
   test(`mobiele navigatie sluit bij verbreden met focus op ${focus}`, async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 800 });

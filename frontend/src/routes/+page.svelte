@@ -163,12 +163,12 @@
   </main>
 {:else if user}
   <DashboardLayout {user} {title} {logout} {loggingOut}>
+    {#if message}<p role="alert">{message}</p>{/if}
     {#if networks}
       {#key user.username + '/' + user.role}<Networks {client} admin={user.role === 'admin'} />{/key}
     {:else}
     <div class="cards">
       <section aria-labelledby="status">
-        {#if message}<p role="alert">{message}</p>{/if}
         <h2 id="status">Serverstatus</h2>
         <div aria-live="polite">
           <dl>
