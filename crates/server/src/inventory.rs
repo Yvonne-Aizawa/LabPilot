@@ -317,6 +317,9 @@ fn validate_device(
 
 #[derive(Deserialize, Serialize, sqlx::FromRow, ToSchema)]
 pub(crate) struct Device {
+    #[serde(skip)]
+    #[sqlx(rename = "device_type")]
+    _device_type: labpilot_database::DeviceType,
     revision: i64,
     id: i64,
     name: String,

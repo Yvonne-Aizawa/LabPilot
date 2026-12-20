@@ -6,6 +6,18 @@ use sqlx::{
     SqlitePool,
 };
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "snake_case")]
+pub enum DeviceType {
+    PhysicalServer,
+    Vm,
+    Lxc,
+    DockerContainer,
+    NetworkDevice,
+    #[default]
+    Other,
+}
+
 pub const DEFAULT_URL: &str = "sqlite://labpilot.db";
 
 pub async fn open(url: &str) -> Result<SqlitePool, sqlx::Error> {

@@ -498,7 +498,8 @@ async fn create_and_change_password_accept_two_maximally_escaped_fields() {
 async fn inventory_crud_and_permissions() {
     let pool = labpilot_database::open("sqlite::memory:").await.unwrap();
     init_admin(&pool, "admin", "secret".into()).await.unwrap();
-    let app = routes(pool, false).layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
+    let app = routes(pool.clone(), false)
+        .layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 1000))));
     let admin = login_cookie(&app, "admin", "secret").await;
     let device = json!({"location_id":1,"name":"NAS","hostname":"nas.lab","ip":"2001:db8::1","labels":"backup","notes":"Rack 2"});
     let location = json!({"name":"Lab"});
@@ -519,22 +520,34 @@ async fn inventory_crud_and_permissions() {
             json!({"revision":1,"name":"Studio"}),
             200,
         ),
-        (
-            "PUT",
-            "devices/1",
-            {
-                let mut edit = device.clone();
-                edit["revision"] = json!(1);
-                edit
-            },
-            200,
-        ),
     ] {
         assert_eq!(
             api(&app, method, path, true, &admin, input).await.status(),
             status
         );
     }
+    let kind: String = sqlx::query_scalar("SELECT device_type FROM devices WHERE id=1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "other");
+    sqlx::query("UPDATE devices SET device_type='physical_server' WHERE id=1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut edit = device.clone();
+    edit["revision"] = json!(1);
+    assert_eq!(
+        api(&app, "PUT", "devices/1", true, &admin, edit)
+            .await
+            .status(),
+        200
+    );
+    let kind: String = sqlx::query_scalar("SELECT device_type FROM devices WHERE id=1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kind, "physical_server");
     for (field, value) in [
         ("name", "\0"),
         ("name", "Lab\0West"),
