@@ -9,6 +9,13 @@
   let loading = $state(true);
   let loaded = $state(false);
   let busy = $state(false);
+  let pendingServiceSaves = $state(0);
+  const inventoryLocked = $derived(busy || pendingServiceSaves > 0);
+
+  function serviceSavingChanged(saving: boolean) {
+    pendingServiceSaves += saving ? 1 : -1;
+  }
+
   let error = $state('');
   let refreshNeeded = $state(false);
   let missingItem = $state(false);
@@ -80,6 +87,7 @@
   onMount(() => { void load(); });
 
   async function edit(kind: Collection, row?: Location | Device) {
+    if (inventoryLocked) return;
     reviewing = false;
     uncertain = false;
     form = kind;
@@ -158,7 +166,7 @@
   }
 
   async function remove(kind: Collection, row: Location) {
-    if (busy || !confirm('“' + row.name + '” verwijderen?')) return;
+    if (inventoryLocked || !confirm('“' + row.name + '” verwijderen?')) return;
     busy = true;
     try {
       await client.remove(kind, row.id, row.revision);
@@ -211,7 +219,7 @@
     </fieldset>
   </form>
 {:else}
-  {#if refreshNeeded}<button disabled={busy} onclick={load}>Inventaris vernieuwen</button>{/if}
+  {#if refreshNeeded}<button disabled={inventoryLocked} onclick={load}>Inventaris vernieuwen</button>{/if}
   {#if admin && uncertain && form}
     <p role="status">De uitkomst van de aanmaak is onbekend. Controleer hieronder of “{name}” al in de inventaris staat.</p>
     <div class="actions">
@@ -219,8 +227,8 @@
       <button onclick={() => { uncertain = false; }}>Record ontbreekt — nieuwe aanmaak starten</button>
     </div>
   {:else if admin}
-    <div class="actions"><button class="primary" disabled={busy} onclick={() => edit('locations')}>Locatie toevoegen</button>
-      {#if locations.length}<button disabled={busy} onclick={() => edit('devices')}>Apparaat toevoegen</button>{/if}
+    <div class="actions"><button class="primary" disabled={inventoryLocked} onclick={() => edit('locations')}>Locatie toevoegen</button>
+      {#if locations.length}<button disabled={inventoryLocked} onclick={() => edit('devices')}>Apparaat toevoegen</button>{/if}
     </div>
   {/if}
   {#if !locations.length}<p>Nog geen inventaris beschikbaar</p>{/if}
@@ -230,17 +238,17 @@
       <h3>{locationLabel(loc)}</h3>
       {#if loc.labels}<small>{loc.labels}</small>{/if}
       {#if loc.notes}<p>{loc.notes}</p>{/if}
-      {#if admin && !uncertain}<div class="actions"><button disabled={busy} onclick={() => edit('locations', loc)}>Locatie wijzigen</button>
-        {#if !members.length}<button disabled={busy} onclick={() => remove('locations', loc)}>Locatie verwijderen</button>{/if}</div>{/if}
+      {#if admin && !uncertain}<div class="actions"><button disabled={inventoryLocked} onclick={() => edit('locations', loc)}>Locatie wijzigen</button>
+        {#if !members.length}<button disabled={inventoryLocked} onclick={() => remove('locations', loc)}>Locatie verwijderen</button>{/if}</div>{/if}
       {#each members as device (device.id)}
         <div class="device">
           <h4>{device.name}</h4>
           <code>{[device.hostname, device.ip].filter(Boolean).join(' · ')}</code>
-          <DeviceServices {client} {device} admin={admin && !uncertain && !busy} />
+          <DeviceServices onSavingChange={serviceSavingChanged} {client} {device} admin={admin && !uncertain && !busy} />
           {#if device.labels}<small>{device.labels}</small>{/if}
           {#if device.notes}<p>{device.notes}</p>{/if}
-          {#if admin && !uncertain}<div class="actions"><button disabled={busy} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>
-            <button disabled={busy} onclick={() => remove('devices', device)}>Apparaat verwijderen</button></div>{/if}
+          {#if admin && !uncertain}<div class="actions"><button disabled={inventoryLocked} onclick={() => edit('devices', device)}>Apparaat wijzigen</button>
+            <button disabled={inventoryLocked} onclick={() => remove('devices', device)}>Apparaat verwijderen</button></div>{/if}
         </div>
       {:else}<p>Nog geen apparaten op deze locatie.</p>{/each}
     </article>

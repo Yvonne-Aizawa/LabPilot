@@ -1,8 +1,9 @@
 <script lang="ts">
   import { HttpError, installationTypes, type createClient, type Device, type Service, type ServiceInput } from './api/index';
 
-  let { client, device, admin }: { client: ReturnType<typeof createClient>; device: Device; admin: boolean } = $props();
+  let { client, device, admin, onSavingChange }: { client: ReturnType<typeof createClient>; device: Device; admin: boolean; onSavingChange: (saving: boolean) => void } = $props();
   let expanded = $state(false), loading = $state(false), saving = $state(false), editing = $state(false);
+  let uncertain = $state(false);
   let rows = $state<Service[]>([]);
   let loadError = $state(''), formError = $state('');
   let name = $state(''), description = $state('');
@@ -18,12 +19,13 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!admin || saving) return;
+    if (!admin || !editing || uncertain || saving || loading || loadError) return;
     if (!name.trim()) {
       formError = 'Vul een geldige naam in.';
       return;
     }
     saving = true;
+    onSavingChange(true);
     formError = '';
     try {
       await client.addService(device.id, { name: name.trim(), installation_type: installation, description: description.trim() || null });
@@ -33,10 +35,13 @@
       if (e instanceof HttpError && e.status === 422) formError = 'Controleer de naam, het installatietype en de beschrijving.';
       else if (e instanceof HttpError && e.status === 409) formError = 'Het gekozen apparaat bestaat niet meer.';
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
-        formError = 'Opslaan is niet bevestigd. Controleer de servicelijst voordat je opnieuw opslaat.';
+        uncertain = true;
         await load();
       } else formError = e.message;
-    } finally { saving = false; }
+    } finally {
+      saving = false;
+      onSavingChange(false);
+    }
   }
 </script>
 
@@ -46,6 +51,9 @@
     if (expanded) void load();
   }}>Services {expanded ? 'verbergen' : 'tonen'}</button>
   {#if expanded}
+    {#if admin && uncertain}
+      <p role="status">Opslaan is niet bevestigd. Controleer of “{name}” in de servicelijst staat.</p>
+    {/if}
     {#if loading}<p role="status">Services laden…</p>
     {:else if loadError}<p role="alert">{loadError}</p><button onclick={load}>Services opnieuw laden</button>
     {:else}
@@ -56,11 +64,14 @@
           </li>
         {/each}</ul>
       {:else}<p>Nog geen services op dit apparaat.</p>{/if}
-      {#if admin && !editing}
+      {#if admin && uncertain}
+        <button onclick={() => { uncertain = false; editing = false; }}>Controle afgerond</button>
+        <button onclick={() => { uncertain = false; }}>Service ontbreekt — concept opnieuw openen</button>
+      {:else if admin && !editing}
         <button onclick={() => { editing = true; name = ''; description = ''; installation = 'systemd'; formError = ''; }}>Service toevoegen</button>
       {/if}
     {/if}
-    {#if admin && editing}
+    {#if admin && editing && !uncertain}
       <form onsubmit={save}>
         <fieldset disabled={saving || loading}>
           <legend>Service toevoegen aan {device.name} (#{device.id})</legend>
