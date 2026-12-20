@@ -116,7 +116,7 @@ async fn role_upgrade_preserves_accounts_and_sessions() {
 }
 
 #[tokio::test]
-async fn device_type_migration_preserves_inventory() {
+async fn device_type_and_service_migrations_preserve_inventory() {
     use labpilot_database::DeviceType;
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     for migration in [
@@ -136,6 +136,9 @@ async fn device_type_migration_preserves_inventory() {
     .await
     .unwrap();
     db.execute(include_str!("../../../migrations/0009_device_type.sql"))
+        .await
+        .unwrap();
+    db.execute(include_str!("../../../migrations/0010_device_services.sql"))
         .await
         .unwrap();
     let kind: DeviceType = sqlx::query_scalar(

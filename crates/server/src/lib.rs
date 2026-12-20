@@ -60,6 +60,8 @@ async fn version() -> Json<Version> {
         inventory::create_device,
         inventory::update_device,
         inventory::delete_device,
+        inventory::list_services,
+        inventory::create_service,
         users::list,
         users::details,
         users::create,
