@@ -48,6 +48,8 @@ case "${!#}" in
     https://test.example/health)
         if [[ $scenario == health && -e $root/var/lib/labpilot/migration ]]; then exit 1; fi
         echo '{"status":"ok"}' ;;
+    https://test.example/_app/immutable/entry/app.new.js)
+        if [[ $scenario == stale ]]; then echo old; else cat "$root/srv/labpilot/_app/immutable/entry/app.new.js"; fi ;;
     https://test.example/) cat "$root/srv/labpilot/index.html" ;;
     *) exit 1 ;;
 esac
@@ -58,16 +60,25 @@ set -eu
 test -f "$root/active"
 case "$*" in
     'ci --engine-strict') ;;
-    'run build') test "$scenario" != build; mkdir build; echo new > build/index.html ;;
+    'run build')
+        test "$scenario" != build
+        test ! -e build/index.html && test ! -e .svelte-kit/stale || exit 1
+        if [[ $scenario == empty ]]; then exit 0; fi
+        mkdir -p build/_app/immutable/entry
+        echo 'import("./_app/immutable/entry/app.new.js")' > build/index.html
+        if [[ $scenario != missing ]]; then echo new > build/_app/immutable/entry/app.new.js; fi ;;
     *) exit 1 ;;
 esac
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in success build backup health; do
+for scenario in success build empty missing backup health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{.propr,frontend,deploy}}
     repo="$root/repo"
+    mkdir -p "$repo/frontend"/{build,.svelte-kit}
+    echo old > "$repo/frontend/build/index.html"
+    touch "$repo/frontend/.svelte-kit/stale"
     sed -E "s#^((server|web|data|unit|key|backups)=)/#\1$root/#; s/SECONDS \+ 30/SECONDS + 0/" update.sh > "$repo/update.sh"
     # Fail closed if a path substitution misses.
     [[ $(grep -c "^\(server\|web\|data\|unit\|key\|backups\)=$root/" "$repo/update.sh") == 6 ]]
@@ -101,7 +112,7 @@ PYTHON
     "$repo/update.sh" || status=$?
     test -f "$root/active"
     snapshots=("$root"/var/backups/labpilot/update.*)
-    if [[ $scenario == build ]]; then
+    if [[ $scenario == build || $scenario == empty || $scenario == missing ]]; then
         test ! -e "${snapshots[0]}"
     else
         test "$(stat -c %a "${snapshots[0]}")" = 700
@@ -113,7 +124,8 @@ PYTHON
     if [[ $scenario == success ]]; then
         test "$status" = 0
         test "$(cat "$server")" = new
-        test "$(cat "$web/index.html")" = new
+        cmp "$repo/frontend/build/index.html" "$web/index.html"
+        test "$(cat "$web/_app/immutable/entry/app.new.js")" = new
         test ! -e "$web/obsolete"
         cmp "$unit" "$repo/deploy/labpilot.service"
         python3 - "$data/labpilot.db" <<'PYTHON'
@@ -130,9 +142,9 @@ PYTHON
         cmp "$root/original.db" "$data/labpilot.db"
         test ! -e "$data/migration"
         case "$scenario" in
-            build) test ! -e "$root/events" ;;
+            build|empty|missing) test ! -e "$root/events" ;;
             backup) test "$(cat "$root/events")" = $'stop\nstart' ;;
-            health) test "$(cat "$root/events")" = $'stop\nstart\nmigrated\nstop\nstart' ;;
+            health|stale) test "$(cat "$root/events")" = $'stop\nstart\nmigrated\nstop\nstart' ;;
         esac
     fi
     for file in "${local_files[@]}"; do test "$(cat "$file")" = local; done
