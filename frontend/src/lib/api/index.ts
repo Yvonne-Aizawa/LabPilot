@@ -7,12 +7,13 @@ export interface Location { revision: number; id: number; name: string; labels: 
 export interface Device extends Location { location_id: number; hostname: string; ip: string }
 export const installationTypes = { systemd: 'systemd', docker_compose: 'Docker Compose', other: 'Overig' } as const;
 export interface ServiceInput { name: string; installation_type: keyof typeof installationTypes; description: string | null }
-export interface Service extends ServiceInput { id: number; device_id: number }
+export interface Service extends ServiceInput { revision: number; id: number; device_id: number }
 
 function validService(value: unknown, deviceId: number): value is Service {
   if (!value || typeof value !== 'object') return false;
   const row = value as Record<string, unknown>;
-  return Number.isSafeInteger(row.id) && row.device_id === deviceId && typeof row.name === 'string'
+  return typeof row.revision === 'number' && Number.isSafeInteger(row.revision) && row.revision > 0
+    && Number.isSafeInteger(row.id) && row.device_id === deviceId && typeof row.name === 'string'
     && typeof row.installation_type === 'string' && Object.hasOwn(installationTypes, row.installation_type)
     && (row.description === null || typeof row.description === 'string');
 }
@@ -84,17 +85,17 @@ export function createClient(request: typeof fetch = fetch, timeoutMs = 5000) {
       if (!Array.isArray(rows) || !rows.every(row => validService(row, deviceId))) throw new Error('Ongeldige servicelijst.');
       return rows;
     },
-    async saveService(deviceId: number, input: ServiceInput, serviceId: number | null) {
-      const suffix = serviceId === null ? '' : `/${serviceId}`;
+    async saveService(deviceId: number, input: ServiceInput, original: Service | null) {
+      const suffix = original === null ? '' : `/${original.id}?revision=${original.revision}`;
       const row = await send(`/api/v1/devices/${deviceId}/services${suffix}`, {
-        method: serviceId === null ? 'POST' : 'PUT', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
+        method: original === null ? 'POST' : 'PUT', headers: { 'X-LabPilot-CSRF': '1', 'Content-Type': 'application/json' },
         body: JSON.stringify(input)
       });
-      if (!validService(row, deviceId) || (serviceId !== null && row.id !== serviceId)) throw new Error('Ongeldige serviceregistratie.');
+      if (!validService(row, deviceId) || (original !== null && (row.id !== original.id || row.revision !== original.revision + 1))) throw new Error('Ongeldige serviceregistratie.');
       return row;
     },
-    async removeService(deviceId: number, serviceId: number) {
-      await send(`/api/v1/devices/${deviceId}/services/${serviceId}`, {
+    async removeService(deviceId: number, row: Service) {
+      await send(`/api/v1/devices/${deviceId}/services/${row.id}?revision=${row.revision}`, {
         method: 'DELETE', headers: { 'X-LabPilot-CSRF': '1' }
       }, true);
     },

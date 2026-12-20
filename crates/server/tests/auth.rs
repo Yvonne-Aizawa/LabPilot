@@ -1167,6 +1167,30 @@ async fn user_and_inventory_responses_follow_sqlite_commits() {
         ),
         ("INSERT ON devices", "POST", "devices", device, 409, 201),
         (
+            "INSERT ON services",
+            "POST",
+            "devices/1/services",
+            json!({"name":"Original","installation_type":"systemd"}),
+            409,
+            201,
+        ),
+        (
+            "UPDATE ON services",
+            "PUT",
+            "devices/1/services/1?revision=1",
+            json!({"name":"Edited","installation_type":"other"}),
+            409,
+            200,
+        ),
+        (
+            "DELETE ON services",
+            "DELETE",
+            "devices/1/services/1?revision=2",
+            json!(null),
+            409,
+            204,
+        ),
+        (
             "UPDATE ON devices",
             "PUT",
             "devices/1",
@@ -1199,7 +1223,11 @@ async fn user_and_inventory_responses_follow_sqlite_commits() {
             204,
         ),
     ] {
-        let collection = path.split('/').next().unwrap();
+        let collection = if path.contains("/services") {
+            "devices/1/services"
+        } else {
+            path.split('/').next().unwrap()
+        };
         let snapshot = || async {
             let response = api(&app, "GET", collection, false, &admin, json!(null)).await;
             assert_eq!(response.status(), 200);
@@ -1368,14 +1396,24 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
             "{method} {path}"
         );
     }
-    let record = "devices/1/services/1";
+    let response = api(&app, "GET", first, false, &admin, json!(null)).await;
+    assert_eq!(response.status(), 200);
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["agent", "ProPR"]
+    );
+    let record = "devices/1/services/1?revision=1";
     let update = json!({"name":" Corrected ","installation_type":"other","description":null});
     for method in ["PUT", "DELETE"] {
         for (path, csrf, cookie, status) in [
             (record, true, "", 401),
             (record, false, admin.as_str(), 403),
-            ("devices/2/services/1", true, &admin, 404),
-            ("devices/1/services/99", true, &admin, 404),
+            ("devices/2/services/1?revision=1", true, &admin, 404),
+            ("devices/1/services/99?revision=1", true, &admin, 404),
         ] {
             assert_eq!(
                 api(&app, method, path, csrf, cookie, update.clone())
@@ -1402,11 +1440,33 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
             .status(),
         200
     );
+    for method in ["PUT", "DELETE"] {
+        let stale_edit = json!({"name":"Stale","installation_type":"systemd"});
+        assert_eq!(
+            api(&app, method, record, true, &admin, stale_edit.clone())
+                .await
+                .status(),
+            412
+        );
+        assert_eq!(
+            api(
+                &app,
+                method,
+                "devices/1/services/1",
+                true,
+                &admin,
+                stale_edit
+            )
+            .await
+            .status(),
+            428
+        );
+    }
     assert_eq!(
         api(
             &app,
             "DELETE",
-            "devices/1/services/2",
+            "devices/1/services/2?revision=1",
             true,
             &admin,
             json!(null)
@@ -1424,12 +1484,12 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
         (
             first,
             json!([
-                {"id":1,"device_id":1,"name":"Corrected","installation_type":"other","description":null}
+                {"revision":2,"id":1,"device_id":1,"name":"Corrected","installation_type":"other","description":null}
             ]),
         ),
         (
             second,
-            json!([{"id":3,"device_id":2,"name":"app","installation_type":"other","description":null}]),
+            json!([{"revision":1,"id":3,"device_id":2,"name":"app","installation_type":"other","description":null}]),
         ),
     ] {
         let response = api(&app, "GET", path, false, &admin, json!(null)).await;

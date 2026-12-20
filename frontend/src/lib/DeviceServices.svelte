@@ -1,16 +1,16 @@
 <script module lang="ts">
-  import type { ServiceInput } from './api/index';
+  import type { Service, ServiceInput } from './api/index';
 
   export function createServiceDraft() {
     return {
-      editing: false, serviceId: null as number | null, uncertain: null as { existingIds: Set<number>; input: ServiceInput } | null, formError: '',
+      editing: false, original: null as Service | null, uncertain: null as { existingIds: Set<number>; input: ServiceInput } | null, formError: '',
       name: '', description: '', installation: 'systemd' as ServiceInput['installation_type']
     };
   }
 </script>
 
 <script lang="ts">
-  import { HttpError, installationTypes, type createClient, type Device, type Service } from './api/index';
+  import { HttpError, installationTypes, type createClient, type Device } from './api/index';
 
   let { client, device, draft = $bindable(), admin, inventoryLocked, refreshInventory, onSavingChange }: { client: ReturnType<typeof createClient>; device: Device; draft: ReturnType<typeof createServiceDraft>; admin: boolean; inventoryLocked: boolean; refreshInventory: () => void; onSavingChange: (saving: boolean) => void } = $props();
   let expanded = $state(false), loading = $state(false), saving = $state(false);
@@ -42,7 +42,7 @@
 
   function edit(row?: Service) {
     deleteError = '';
-    draft.serviceId = row?.id ?? null;
+    draft.original = row ?? null;
     draft.name = row?.name ?? '';
     draft.description = row?.description ?? '';
     draft.installation = row?.installation_type ?? 'systemd';
@@ -57,10 +57,10 @@
     saving = true;
     onSavingChange(true);
     try {
-      await client.removeService(device.id, row.id);
+      await client.removeService(device.id, row);
       await load();
     } catch (e) {
-      deleteError = e instanceof Error ? e.message : 'Verwijderen is mislukt.';
+      deleteError = e instanceof HttpError && e.status === 412 ? 'Deze registratie is gewijzigd. Controleer de nieuwe gegevens.' : e instanceof Error ? e.message : 'Verwijderen is mislukt.';
       await load();
     } finally {
       saving = false;
@@ -71,23 +71,27 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!admin || !draft.editing || missing || draft.uncertain || saving || loading || loadError) return;
-    if (!draft.name.trim()) {
+    const original = draft.original;
+    const name = draft.name === original?.name ? original.name : draft.name.trim();
+    if (!name) {
       draft.formError = 'Vul een geldige naam in.';
       return;
     }
     saving = true;
     onSavingChange(true);
     draft.formError = '';
-    const input = { name: draft.name.trim(), installation_type: draft.installation, description: draft.description.trim() || null };
+    const description = original && draft.description === (original.description ?? '')
+      ? original.description : draft.description.trim() || null;
+    const input = { name, installation_type: draft.installation, description };
     const existingIds = new Set(rows.map(row => row.id));
     try {
-      await client.saveService(device.id, input, draft.serviceId);
+      await client.saveService(device.id, input, original);
       draft.editing = false;
       await load();
     } catch (e) {
       if (e instanceof HttpError && e.status === 422) draft.formError = 'Controleer de naam, het installatietype en de beschrijving.';
-      else if (draft.serviceId !== null) {
-        draft.formError = e instanceof Error ? e.message : 'Wijzigen is mislukt.';
+      else if (original !== null) {
+        draft.formError = e instanceof HttpError && e.status === 412 ? 'Deze registratie is gewijzigd. Annuleer en open de bijgewerkte registratie.' : e instanceof Error ? e.message : 'Wijzigen is mislukt.';
         await load();
       } else if (e instanceof HttpError && e.status === 409) missing = true;
       else if (!(e instanceof HttpError) || e.status >= 500 || e.status === 408) {
@@ -145,7 +149,7 @@
     {#if admin && draft.editing && (!draft.uncertain || missing)}
       <form onsubmit={save}>
         <fieldset disabled={saving || loading || missing}>
-          <legend>{draft.serviceId === null ? 'Service toevoegen aan' : 'Service wijzigen op'} {device.name} (#{device.id})</legend>
+          <legend>{draft.original === null ? 'Service toevoegen aan' : 'Service wijzigen op'} {device.name} (#{device.id})</legend>
           <label>Naam<input bind:value={draft.name} required /></label>
           <label>Installatietype<select bind:value={draft.installation}>
             {#each Object.entries(installationTypes) as [value, label]}<option {value}>{label}</option>{/each}

@@ -370,7 +370,7 @@ async function mockServiceInventory(page) {
   await page.route('**/devices/*/services', route => {
     const device_id = Number(route.request().url().split('/').at(-2));
     if (route.request().method() === 'GET') return route.fulfill({ json: services.filter(s => s.device_id === device_id) });
-    const row = { ...route.request().postDataJSON(), device_id, id: services.length + 1 };
+    const row = { ...route.request().postDataJSON(), revision: 1, device_id, id: services.length + 1 };
     services.push(row);
     return route.fulfill({ status: 201, json: row });
   });
@@ -431,7 +431,7 @@ test('services blijven na herladen bij het gekozen apparaat op mobiel', async ({
 for (const committed of [true, false]) {
   test('onbevestigde service beoordelen, opgeslagen: ' + committed, async ({ page }) => {
     const { services } = await mockServiceInventory(page);
-    services.push({ id: 1, device_id: 2, name: 'Back-up', installation_type: 'systemd', description: null });
+    services.push({ id: 1, revision: 1, device_id: 2, name: 'Back-up', installation_type: 'systemd', description: null });
     await page.goto('/');
     const nova = page.getByRole('region', { name: 'Services van Nova' });
     await nova.getByText('Services tonen').click();
@@ -439,7 +439,7 @@ for (const committed of [true, false]) {
     await nova.getByLabel('Naam').fill(committed ? '\u0085Back-up' : 'Back-up');
     await page.route('**/devices/2/services', route => route.fulfill({ status: 503 }), { times: 1 });
     await page.route('**/devices/2/services', route => {
-      if (committed) services.push({ ...route.request().postDataJSON(), name: 'Back-up', device_id: 2, id: 2 });
+      if (committed) services.push({ ...route.request().postDataJSON(), name: 'Back-up', revision: 1, device_id: 2, id: 2 });
       return route.abort();
     }, { times: 1 });
     await nova.getByLabel('Naam').press('Enter');
@@ -567,12 +567,14 @@ test('service accepteert aanvullende Unicode-tekens op beide lengtegrenzen', asy
 test('serviceregistratie corrigeren, annuleren en bevestigd verwijderen', async ({ page }) => {
   const { services } = await mockServiceInventory(page);
   services.push(
-    { id: 1, device_id: 1, name: 'Monitor', installation_type: 'other', description: 'Oud' },
-    { id: 2, device_id: 1, name: 'Back-up', installation_type: 'systemd', description: null }
+    { id: 1, revision: 1, device_id: 1, name: 'Monitor', installation_type: 'other', description: 'Oud' },
+    { id: 2, revision: 1, device_id: 1, name: 'Back-up', installation_type: 'systemd', description: null }
   );
-  await page.route('**/devices/1/services/1', route => {
+  await page.route('**/devices/1/services/1?revision=*', route => {
+    expect(new URL(route.request().url()).searchParams.get('revision')).toBe(String(services[0].revision));
     if (route.request().method() === 'PUT') {
       Object.assign(services[0], route.request().postDataJSON());
+      services[0].revision++;
       return route.fulfill({ json: services[0] });
     }
     expect(route.request().method()).toBe('DELETE');
@@ -592,25 +594,57 @@ test('serviceregistratie corrigeren, annuleren en bevestigd verwijderen', async 
   await monitor.getByText('Service wijzigen').click();
   await expect(atlas.getByLabel('Naam')).toHaveValue('Monitor');
   await atlas.getByLabel('Naam').fill('Bewaking');
-  await page.route('**/devices/1/services/1', route => route.fulfill({ status: 422 }), { times: 1 });
+  await page.route('**/devices/1/services/1?revision=1', route => route.fulfill({ status: 422 }), { times: 1 });
   await atlas.getByText('Opslaan').click();
   await expect(atlas.getByRole('alert')).toBeVisible();
   await expect(monitor).toBeVisible();
   await atlas.getByText('Opslaan').click();
   const updated = atlas.getByRole('listitem').filter({ hasText: 'Bewaking' });
   await expect(updated).toBeVisible();
-  for (const confirmed of [false, true]) {
+  // A second administrator renames the registration after the list was loaded.
+  Object.assign(services[0], { name: 'Nieuwe bewaking', revision: 3 });
+  await page.route('**/devices/1/services/1?revision=2', route => route.fulfill({ status: 412 }), { times: 1 });
+  let displayed = updated;
+  for (const [confirmed, name] of [[false, 'Bewaking'], [true, 'Bewaking'], [true, 'Nieuwe bewaking']]) {
     page.once('dialog', async dialog => {
-      expect(dialog.message()).toContain('Bewaking');
+      expect(dialog.message()).toContain(name);
       expect(dialog.message()).toContain('Atlas');
       if (confirmed) await dialog.accept();
       else await dialog.dismiss();
     });
-    await updated.getByText('Registratie verwijderen').click();
+    await displayed.getByText('Registratie verwijderen').click();
+    if (confirmed && name === 'Bewaking') {
+      await expect(atlas.getByRole('alert')).toContainText('registratie is gewijzigd');
+      displayed = atlas.getByRole('listitem').filter({ hasText: 'Nieuwe bewaking' });
+      await expect(displayed).toBeVisible();
+    }
   }
-  await expect(updated).toHaveCount(0);
+  await expect(displayed).toHaveCount(0);
   await page.reload();
   await atlas.getByText('Services tonen').click();
   await expect(atlas.getByRole('listitem')).toHaveCount(1);
   await expect(atlas.getByRole('listitem')).toContainText('Back-up');
 });
+
+for (const description of ['  Rack 2  ', '', null]) {
+  test(`alleen installatietype wijzigen behoudt originele velden (${JSON.stringify(description)})`, async ({ page }) => {
+    const { services } = await mockServiceInventory(page);
+    const name = '\uFEFFMonitor';
+    services.push({ id: 1, revision: 4, device_id: 1, name, installation_type: 'other', description });
+    await page.route('**/devices/1/services/1?revision=4', route => {
+      expect(route.request().postDataJSON()).toEqual({ name, installation_type: 'systemd', description });
+      return route.fulfill({ status: 412 });
+    });
+    await page.goto('/');
+    const atlas = page.getByRole('region', { name: 'Services van Atlas' });
+    await atlas.getByText('Services tonen').click();
+    await atlas.getByText('Service wijzigen').click();
+    services[0].revision++;
+    await atlas.getByLabel('Installatietype').selectOption('systemd');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await atlas.getByText('Opslaan').click();
+      await expect(atlas.getByRole('alert')).toContainText('registratie is gewijzigd');
+      await expect(atlas.getByText('Opslaan')).toBeEnabled();
+    }
+  });
+}
