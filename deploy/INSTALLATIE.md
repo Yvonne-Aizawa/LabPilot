@@ -22,13 +22,24 @@ Genereer de sleutel uitsluitend bij een nieuwe installatie. Typ het gekozen wach
 
 ## Native installatie met systemd
 
-Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief service), OpenSSL, een C-compiler en Node.js volgens `frontend/package.json`. Bouw als gewone gebruiker.
+Deze stappen zijn voor een Linux-host met systemd, Caddy 2 (pakket inclusief service), OpenSSL, curl, een C-compiler en Node.js volgens `frontend/package.json`. Installeer Rustup eenmalig als gewone gebruiker:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+```
+
+Laad na een geslaagde installatie de Cargo-omgeving in de huidige shell:
+
+```sh
+. "$HOME/.cargo/env"
+```
+
+Voer het volgende blok als dezelfde gebruiker uit vanuit de hoofdmap van de release. Rustup leest daar `rust-toolchain.toml`, installeert de opgegeven toolchain indien nodig en gebruikt die voor de build.
 
 ```sh
 (
   set -e
-  bash .propr/setup.sh
-  bash .propr/cargo.sh build --release --locked -p labpilot-server
+  cargo build --release --locked -p labpilot-server
   (cd frontend && npm ci --engine-strict && npm run build)
   server=/usr/local/bin/labpilot-server
   web=/srv/labpilot
