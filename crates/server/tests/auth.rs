@@ -1386,7 +1386,7 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
             second,
             true,
             &admin,
-            json!({"name":"app","installation_type":"other"}),
+            json!({"name":"app","installation_type":"docker_compose","description":"Inventory app"}),
             201,
         ),
     ] {
@@ -1489,7 +1489,7 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
         ),
         (
             second,
-            json!([{"revision":1,"id":3,"device_id":2,"name":"app","installation_type":"other","description":null}]),
+            json!([{"revision":1,"id":3,"device_id":2,"name":"app","installation_type":"docker_compose","description":"Inventory app"}]),
         ),
     ] {
         let response = api(&app, "GET", path, false, &admin, json!(null)).await;
