@@ -1498,6 +1498,23 @@ async fn service_registration_is_persistent_and_scoped_to_the_device() {
             serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
         assert_eq!(rows, expected);
     }
+    let new_types = ["docker_container", "lxc", "vm"];
+    for kind in new_types {
+        let input = json!({"name":kind, "installation_type":kind});
+        assert_eq!(
+            api(&app, "POST", first, true, &admin, input).await.status(),
+            201
+        );
+    }
+    let response = api(&app, "GET", first, false, &admin, json!(null)).await;
+    assert_eq!(response.status(), 200);
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+    for kind in new_types {
+        assert!(rows
+            .iter()
+            .any(|row| row["name"] == kind && row["installation_type"] == kind));
+    }
     assert_eq!(
         api(
             &app,

@@ -594,13 +594,17 @@ test('serviceregistratie corrigeren, annuleren en bevestigd verwijderen', async 
   await monitor.getByText('Service wijzigen').click();
   await expect(atlas.getByLabel('Naam')).toHaveValue('Monitor');
   await atlas.getByLabel('Naam').fill('Bewaking');
+  await atlas.getByLabel('Installatietype').selectOption({ label: 'LXC' });
   await page.route('**/devices/1/services/1?revision=1', route => route.fulfill({ status: 422 }), { times: 1 });
   await atlas.getByText('Opslaan').click();
   await expect(atlas.getByRole('alert')).toBeVisible();
   await expect(monitor).toBeVisible();
   await atlas.getByText('Opslaan').click();
   const updated = atlas.getByRole('listitem').filter({ hasText: 'Bewaking' });
-  await expect(updated).toBeVisible();
+  await expect(updated).toContainText('Bewaking · LXC');
+  await page.reload();
+  await atlas.getByText('Services tonen').click();
+  await expect(updated).toContainText('Bewaking · LXC');
   // A second administrator renames the registration after the list was loaded.
   Object.assign(services[0], { name: 'Nieuwe bewaking', revision: 3 });
   await page.route('**/devices/1/services/1?revision=2', route => route.fulfill({ status: 412 }), { times: 1 });

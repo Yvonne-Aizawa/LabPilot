@@ -532,6 +532,9 @@ pub(crate) async fn delete_device(
 enum InstallationType {
     Systemd,
     DockerCompose,
+    Lxc,
+    Vm,
+    DockerContainer,
     Other,
 }
 
