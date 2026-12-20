@@ -2,6 +2,11 @@
   import { onMount } from 'svelte';
   import { checkServer, createClient, HttpError, type Identity } from '../lib/api/index';
 
+  import { page } from '$app/state';
+  import Networks from '../lib/Networks.svelte';
+  let networks = $derived(page.url.searchParams.get('pagina') === 'netwerken');
+  let title = $derived(networks ? 'Netwerken' : 'Dashboard');
+
   import Inventory from '../lib/Inventory.svelte';
   import DashboardLayout from '../lib/DashboardLayout.svelte';
 
@@ -123,7 +128,7 @@
   });
 </script>
 
-<svelte:head><title>{view === 'status' ? 'Dashboard · LabPilot' : 'LabPilot'}</title></svelte:head>
+<svelte:head><title>{view === 'status' ? title + ' · LabPilot' : 'LabPilot'}</title></svelte:head>
 {#if view !== 'status'}
   <main>
     <header>
@@ -157,10 +162,13 @@
     {/if}
   </main>
 {:else if user}
-  <DashboardLayout {user} title="Dashboard" {logout} {loggingOut}>
+  <DashboardLayout {user} {title} {logout} {loggingOut}>
+    {#if message}<p role="alert">{message}</p>{/if}
+    {#if networks}
+      {#key user.username + '/' + user.role}<Networks {client} admin={user.role === 'admin'} />{/key}
+    {:else}
     <div class="cards">
       <section aria-labelledby="status">
-        {#if message}<p role="alert">{message}</p>{/if}
         <h2 id="status">Serverstatus</h2>
         <div aria-live="polite">
           <dl>
@@ -188,6 +196,7 @@
         {#key user.username}<Inventory {client} admin={user.role === 'admin'} />{/key}
       </section>
     </div>
+    {/if}
   </DashboardLayout>
 {/if}
 

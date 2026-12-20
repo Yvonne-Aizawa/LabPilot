@@ -10,6 +10,7 @@
   let navigationButton: HTMLButtonElement;
   let accountButton: HTMLButtonElement;
 
+  let navigation: HTMLElement;
   let dashboardLink: HTMLAnchorElement;
   const mobileQuery = '(max-width: 40rem)';
 
@@ -17,7 +18,7 @@
     const mobile = window.matchMedia(mobileQuery);
     function layoutChanged() {
       if (mobile.matches) {
-        if (menu !== 'navigation' && document.activeElement === dashboardLink) navigationButton.focus();
+        if (menu !== 'navigation' && navigation.contains(document.activeElement)) navigationButton.focus();
         return;
       }
       if (menu === 'navigation') menu = null;
@@ -44,12 +45,13 @@
         if (!event.relatedTarget && !window.matchMedia(mobileQuery).matches) dashboardLink.focus();
       }}
       aria-expanded={menu === 'navigation'} onclick={() => menu = menu === 'navigation' ? null : 'navigation'}>Menu</button>
-    <nav id="navigation" aria-label="Hoofdnavigatie" class:expanded={menu === 'navigation'}>
-      <a bind:this={dashboardLink} href="/" aria-current="page"
-        onblur={(event) => {
-          if (!event.relatedTarget && menu !== 'navigation' && window.matchMedia(mobileQuery).matches) navigationButton.focus();
-        }}
+    <nav bind:this={navigation} onfocusout={(event) => {
+      if (!event.relatedTarget && menu !== 'navigation' && window.matchMedia(mobileQuery).matches) navigationButton.focus();
+    }} id="navigation" aria-label="Hoofdnavigatie" class:expanded={menu === 'navigation'}>
+      <a bind:this={dashboardLink} href="/" aria-current={title === 'Dashboard' ? 'page' : undefined}
         onclick={() => { if (menu === 'navigation') close(); }}>Dashboard</a>
+      <a href="/?pagina=netwerken" aria-current={title === 'Netwerken' ? 'page' : undefined}
+        onclick={() => { if (menu === 'navigation') close(); }}>Netwerken</a>
     </nav>
     <div class="account">
       <button bind:this={accountButton} aria-expanded={menu === 'account'} aria-controls="account-panel"
@@ -75,6 +77,7 @@
   .brand span { background: #d7edab; color: #153f37; border-radius: .45rem; padding: 0 .25rem; font: bold 1.8rem monospace; }
   a, button { display: inline-block; font: 600 .95rem system-ui; padding: .65rem .85rem; border-radius: .45rem; }
   a { background: #d7edab; color: #193e33; text-decoration: none; }
+  a:not([aria-current]) { background: transparent; color: white; }
   button { background: #26574b; color: white; border: 1px solid #669084; cursor: pointer; }
   .account { margin-left: auto; }
   #account-panel, nav.expanded { z-index: 1; }
