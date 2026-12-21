@@ -10,7 +10,9 @@ cat > "$tmp/bin/git" <<'SH'
 #!/bin/sh
 case "$*" in
     'branch --show-current') echo main ;;
-    'status --porcelain --untracked-files=all'|'fetch origin refs/heads/main:refs/remotes/origin/main'|'merge-base --is-ancestor HEAD origin/main'|'merge --ff-only --no-overwrite-ignore origin/main') ;;
+    'status --porcelain --untracked-files=all'|'fetch origin refs/heads/main:refs/remotes/origin/main'|'merge-base --is-ancestor HEAD origin/main') ;;
+    'merge --ff-only --no-overwrite-ignore origin/main')
+        if [ "$scenario" = handoff ]; then mv selected.sh update.sh; fi ;;
     *) exit 1 ;;
 esac
 SH
@@ -30,7 +32,11 @@ case "$1" in
                 if [[ $scenario == external || ( $scenario == reload && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
                     db="$root/external.db"
                 fi
-                echo "LABPILOT_DATABASE_URL=sqlite://$db" ;;
+                key="$root/etc/labpilot/master.key"
+                if [[ $scenario == configured-key || ( $scenario == reload-key && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
+                    key="$root/other.key"
+                fi
+                echo "LABPILOT_DATABASE_URL=sqlite://$db LABPILOT_MASTER_KEY_FILE=$key" ;;
             ExecStart)
                 program="$root/usr/local/bin/labpilot-server"
                 [[ $scenario != wrapper ]] || program=/usr/bin/env
@@ -99,7 +105,7 @@ esac
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health stale; do
+for scenario in handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{.propr,frontend,deploy}}
     repo="$root/repo"
@@ -144,7 +150,16 @@ PYTHON
     esac
     active_db="$data/labpilot.db"
     if [[ $scenario == running-external ]]; then active_db="$root/external.db"; fi
-    LABPILOT_DATABASE_URL="sqlite://$active_db" sleep 60 &
+    active_key="$root/etc/labpilot/master.key"
+    if [[ $scenario == running-key ]]; then active_key="$root/other.key"; fi
+    if [[ $scenario == handoff ]]; then
+        cp "$repo/update.sh" "$repo/selected.sh"
+        sed -i '/^deploy_selected_release() {/a\    exit 1' "$repo/update.sh"
+        # Another open file description must still be excluded during deployment.
+        sed -i '/^deploy_selected_release() {/a\    if flock -n "$backups" true; then exit 1; fi' "$repo/selected.sh"
+    fi
+    db_inode=$(stat -c %i "$data/labpilot.db")
+    LABPILOT_MASTER_KEY_FILE="$active_key" LABPILOT_DATABASE_URL="sqlite://$active_db" sleep 60 &
     export backend_pid=$!
     chmod +x "$repo/update.sh"
     status=0
@@ -153,7 +168,7 @@ PYTHON
     wait "$backend_pid" || true
     test -f "$root/active"
     snapshots=("$root"/var/backups/labpilot/update.*)
-    if [[ $scenario =~ ^(build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
+    if [[ $scenario =~ ^(configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
         test ! -e "${snapshots[0]}"
     else
         test "$(stat -c %a "${snapshots[0]}")" = 700
@@ -162,8 +177,8 @@ PYTHON
             test "$(cat "${snapshots[0]}/data/$file")" = old
         done
     fi
-    if [[ $scenario =~ ^(success|startfail|health|stale)$ ]]; then
-        if [[ $scenario == success ]]; then test "$status" = 0; else test "$status" != 0; fi
+    if [[ $scenario =~ ^(handoff|success|startfail|health|stale)$ ]]; then
+        if [[ $scenario == success || $scenario == handoff ]]; then test "$status" = 0; else test "$status" != 0; fi
         test "$(cat "$root/events")" = $'stop\nstart\nmigrated'
         test "$(cat "$server")" = new
         cmp "$repo/frontend/build/index.html" "$web/index.html"
@@ -188,9 +203,10 @@ PYTHON
         cmp "$root/original.db" "$data/labpilot.db"
         test ! -e "$data/migration"
         case "$scenario" in
-            build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
+            configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
             backup) test "$(cat "$root/events")" = $'stop\nstart' ;;
-            reload) test "$(cat "$root/events")" = $'stop\nstop\nstart' ;;
+            reload|reload-key) test "$(stat -c %i "$data/labpilot.db")" = "$db_inode"
+                test "$(cat "$root/events")" = $'stop\nstop\nstart' ;;
         esac
     fi
     for file in "${local_files[@]}"; do test "$(cat "$file")" = local; done

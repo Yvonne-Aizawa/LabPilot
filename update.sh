@@ -34,8 +34,8 @@ check_database_files() {
     done
 }
 
-check_database_config() {
-    local env item found=false property value
+check_service_config() {
+    local env item database_found=false key_found=false property value
     # Extra environment sources or filesystem mappings can override the URL
     # or change what its absolute path denotes at the next service start.
     for property in EnvironmentFiles UnsetEnvironment PAMName RootDirectory RootImage BindPaths BindReadOnlyPaths TemporaryFileSystem; do
@@ -54,15 +54,20 @@ check_database_config() {
         if [[ $item == LABPILOT_DATABASE_URL=* ]]; then
             [[ $item == "LABPILOT_DATABASE_URL=sqlite://$data/labpilot.db" ]] ||
                 die "De service gebruikt een niet-ondersteund databasepad."
-            found=true
+            database_found=true
+        elif [[ $item == LABPILOT_MASTER_KEY_FILE=* ]]; then
+            [[ $item == "LABPILOT_MASTER_KEY_FILE=$key" ]] ||
+                die "De service gebruikt een niet-ondersteund sleutelpad."
+            key_found=true
         fi
     done
-    "$found" || die "Het vaste databasepad ontbreekt in de service."
+    $key_found || die "Het vaste sleutelpad ontbreekt in de service."
+    $database_found || die "Het vaste databasepad ontbreekt in de service."
 }
 
-check_running_database() {
+check_running_service() {
     local pid
-    check_database_config
+    check_service_config
     check_database_files
     pid=$(systemctl show --value -p MainPID "$service")
     [[ $pid =~ ^[1-9][0-9]*$ ]] || die "Geen actief backendproces."
@@ -71,6 +76,9 @@ check_running_database() {
     sudo grep -Fzxq -- "LABPILOT_DATABASE_URL=sqlite://$data/labpilot.db" "/proc/$pid/environ" &&
         sudo test "/proc/$pid/root$data/labpilot.db" -ef "$data/labpilot.db" ||
         die "De actieve backend gebruikt een andere database."
+    sudo grep -Fzxq -- "LABPILOT_MASTER_KEY_FILE=$key" "/proc/$pid/environ" &&
+        sudo test "/proc/$pid/root$key" -ef "$key" ||
+        die "De actieve backend gebruikt een andere sleutel."
     [[ $(systemctl show --value -p NeedDaemonReload "$service") == no ]] ||
         die "De systemd-configuratie is gewijzigd."
 }
@@ -89,7 +97,6 @@ restore_path() {
 recover() {
     if [[ $phase == publish ]]; then
         sudo systemctl stop "$service" || return 1
-        restore_path "$backup/data" "$data" || return 1
         restore_path "$backup/server" "$server" || return 1
         restore_path "$backup/web" "$web" || return 1
         restore_path "$backup/unit" "$unit" || return 1
@@ -98,7 +105,7 @@ recover() {
             sudo systemctl reset-failed "$service" || return 1
         fi
     fi
-    (check_database_config && check_database_files) || return 1
+    (check_service_config && check_database_files) || return 1
     sudo systemctl start "$service" && healthy
 }
 
@@ -128,7 +135,7 @@ finish() {
 main() {
     (( EUID != 0 )) || die "Voer ./update.sh uit als gewone gebruiker."
     cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-    for tool in git flock sudo systemctl npm node cc curl cmp; do
+    for tool in git flock sudo; do
         command -v "$tool" >/dev/null || die "Vereiste ontbreekt: $tool"
     done
     sudo install -d -m 0755 "$backups"
@@ -142,6 +149,15 @@ main() {
     git merge-base --is-ancestor HEAD origin/main || die "Lokale commits verhinderen de update."
     git merge --ff-only --no-overwrite-ignore origin/main
 
+    # Load the selected release in a fresh shell, inheriting the locked fd 9.
+    exec bash -ec 'source ./update.sh; deploy_selected_release'
+}
+
+deploy_selected_release() {
+    local tool path
+    for tool in sudo systemctl npm node cc curl cmp; do
+        command -v "$tool" >/dev/null || die "Vereiste ontbreekt: $tool"
+    done
     for path in "$data" "$server" "$web" "$unit"; do
         sudo test ! -L "$path" || die "Onverwachte symlink: $path"
     done
@@ -176,7 +192,7 @@ main() {
     sudo cp -R frontend/build/. "$staging/new/"
     sudo chmod -R a+rX "$staging/new"
 
-    check_running_database
+    check_running_service
     backup=$(sudo mktemp -d "$backups/update.XXXXXXXX")
     echo "Back-upmap: $backup"
     phase=backup
@@ -194,7 +210,7 @@ main() {
     sudo mv -T "$binary" "$server"
     sudo install -m 0644 deploy/labpilot.service "$unit"
     sudo systemctl daemon-reload
-    check_database_config
+    check_service_config
     check_database_files
     # Even a failed or interrupted start request may already have admitted writes.
     phase=starting
@@ -207,4 +223,6 @@ main() {
     echo "Update geslaagd. Back-up: $backup"
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi
