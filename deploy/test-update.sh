@@ -129,7 +129,7 @@ echo new > target/release/labpilot-server
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
+for scenario in missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{frontend,deploy}}
     repo="$root/repo"
@@ -181,6 +181,18 @@ PYTHON
         sed -i '/^deploy_selected_release() {/a\    if flock -n "$backups" true; then exit 1; fi' "$repo/selected.sh"
     fi
     db_inode=$(stat -c %i "$data/labpilot.db")
+    expected_error=
+    case "$scenario" in
+        missing-db)
+            rm "$data/labpilot.db"
+            expected_error="SQLite-database ontbreekt of is geen regulier bestand: $data/labpilot.db" ;;
+        nonexec-server)
+            chmod -x "$server"
+            expected_error="Server ontbreekt of is niet uitvoerbaar: $server" ;;
+        empty-key)
+            : > "$active_key"
+            expected_error="Sleutelbestand ontbreekt of is leeg: $active_key" ;;
+    esac
     LABPILOT_MASTER_KEY_FILE="$active_key" LABPILOT_DATABASE_URL="sqlite://$active_db" sleep 60 &
     export backend_pid=$!
     chmod +x "$repo/update.sh"
@@ -190,6 +202,14 @@ PYTHON
     kill "$backend_pid"
     wait "$backend_pid" || true
     test -f "$root/active"
+    if [[ -n $expected_error ]]; then
+        test "$status" != 0
+        grep -Fxq -- "$expected_error" "$root/stderr"
+        test ! -e "$repo/target"
+        test ! -e "$root/events"
+        echo "$scenario geslaagd"
+        continue
+    fi
     if [[ $scenario == handoff ]]; then test -f "$root/installed-1.86.0"; fi
     snapshots=("$root"/var/backups/labpilot/update.*)
     if [[ $scenario =~ ^(initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
