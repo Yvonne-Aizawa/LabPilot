@@ -7,7 +7,8 @@ data=/var/lib/labpilot
 unit=/etc/systemd/system/labpilot.service
 key=/etc/labpilot/master.key
 backups=/var/backups/labpilot
-url=${LABPILOT_WEB_ADDRESS:-http://127.0.0.1:8081}
+url=http://127.0.0.1:8081
+curl_route=()
 service=labpilot.service
 phase=build
 binary=
@@ -19,12 +20,43 @@ die() { echo "$*" >&2; exit 1; }
 healthy() {
     local deadline=$((SECONDS + 30)) response
     until systemctl is-active --quiet "$service" &&
-        response=$(curl -fs --max-time 2 "${url%/}/health") &&
+        response=$(curl "${curl_route[@]}" -fs --max-time 2 "${url%/}/health") &&
         [[ $response == '{"status":"ok"}' ]] &&
-        curl -fs --max-time 2 "${url%/}/" | cmp -s "$web/index.html" -; do
+        curl "${curl_route[@]}" -fs --max-time 2 "${url%/}/" | cmp -s "$web/index.html" -; do
         (( SECONDS < deadline )) || return 1
         sleep 1
     done
+}
+
+select_web_address() {
+    local hint="Gebruik bijvoorbeeld LABPILOT_WEB_ADDRESS=http://192.168.1.10:8081 ./update.sh"
+    local display listeners endpoint address
+    if [[ -n ${LABPILOT_WEB_ADDRESS+x} ]]; then
+        url=$LABPILOT_WEB_ADDRESS
+        # Log only the origin, even when the override contains credentials.
+        display=$(node -e 'try {
+            const u = new URL(process.argv[1]);
+            if (!["http:", "https:"].includes(u.protocol)) process.exit(1);
+            console.log(u.origin);
+        } catch { process.exit(1); }' -- "$url") || die "Ongeldig LABPILOT_WEB_ADDRESS. $hint"
+    else
+        curl_route=(--noproxy '*')
+        if healthy; then return; fi
+        listeners=$(sudo ss -H -ltnp 'sport = :8081') ||
+            die "Kan na de controle van $url de lokale listeners niet lezen. $hint"
+        endpoint=$(awk '/"caddy",pid=/ {print $4}' <<< "$listeners" | sort -u)
+        # Match the entire result: multiple distinct Caddy sockets are ambiguous.
+        address=${endpoint%:8081}
+        case $address in
+            0.0.0.0|127.*|'[::]'|'[::1]') address= ;;
+        esac
+        if ! [[ $address =~ ^[0-9]+([.][0-9]+){3}$ || $address =~ ^\[[0-9a-fA-F:]+\]$ ]]; then
+            die "Geen eenduidige lokale Caddy-binding na de controle van $url. $hint"
+        fi
+        url="http://$address:8081"
+        display=$url
+    fi
+    healthy || die "Health of startpagina van de huidige installatie klopt niet op $display. $hint"
 }
 
 check_database_files() {
@@ -165,7 +197,7 @@ deploy_selected_release() {
     sudo test -d "$data" && sudo test -f "$data/labpilot.db" &&
         sudo test -x "$server" && sudo test -f "$unit" && sudo test -s "$key" ||
         die "De bestaande native installatie is onvolledig."
-    healthy || die "De huidige installatie is niet bereikbaar via het ingestelde Caddy-adres."
+    select_web_address
 
     "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" build --release --locked -p labpilot-server --target-dir target
     [[ ! -L frontend ]] || die "Onverwachte symlink: frontend"
@@ -218,7 +250,7 @@ deploy_selected_release() {
     sudo systemctl start "$service"
     healthy || die "Gezondheidscontrole mislukt."
     cmp -s frontend/build/index.html "$web/index.html" &&
-        curl -fs --max-time 5 "${url%/}/$asset" | cmp -s "$entry" - ||
+        curl "${curl_route[@]}" -fs --max-time 5 "${url%/}/$asset" | cmp -s "$entry" - ||
         die "Caddy levert niet de nieuwe frontend."
     phase=done
     echo "Update geslaagd. Back-up: $backup"

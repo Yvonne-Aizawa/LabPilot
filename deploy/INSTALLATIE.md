@@ -153,7 +153,7 @@ Open de frontend en log in. Bekijk de servicelogs met `journalctl -u labpilot -u
 
 ## Native installatie bijwerken met ./update.sh
 
-Voer `./update.sh` uit als gewone gebruiker vanuit een schone checkout van `main`, met toegang tot `origin` en sudo. Gebruik de installatiepaden hierboven en de bestaande Rust-toolchain uit `rust-toolchain.toml`. Sluit beheeropdrachten die de database kunnen wijzigen. Zorg voor ruimte voor de build, een volledige back-up en een herstelkopie. Bij een eigen Caddy-adres geef je de bereikbare origin inclusief schema op:
+Voer `./update.sh` uit als gewone gebruiker vanuit een schone checkout van `main`, met toegang tot `origin` en sudo. Gebruik de installatiepaden hierboven en de bestaande Rust-toolchain uit `rust-toolchain.toml`. Sluit beheeropdrachten die de database kunnen wijzigen. Zorg voor ruimte voor de build, een volledige back-up en een herstelkopie. Een ingesteld `LABPILOT_WEB_ADDRESS` heeft voorrang. Zonder deze variabele controleert het script eerst `http://127.0.0.1:8081`. Als de healthrespons of de startpagina daar niet klopt, leest het met `sudo ss` de lokale TCP-listeners op poort 8081. Bij precies één specifiek LAN-adres van Caddy controleert het via HTTP op dat adres opnieuw de healthrespons en de geïnstalleerde startpagina. Publicatie en herstel gebruiken hetzelfde gekozen adres. Bij een onduidelijke binding of mislukte controle blijft de service draaien. Geef voor een complexe proxyconfiguratie de bereikbare origin inclusief schema op:
 
 ```sh
 LABPILOT_WEB_ADDRESS=https://labpilot.example.nl ./update.sh
