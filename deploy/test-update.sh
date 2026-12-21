@@ -50,6 +50,8 @@ case "$1" in
                 [[ $scenario != wrapper ]] || program=/usr/bin/env
                 echo "{ path=$program ; argv[]=$program ; ignore_errors=no ; }" ;;
             EnvironmentFiles) [[ $scenario != envfile ]] || echo "$root/env" ;;
+            MountImages) [[ $scenario != recover-MountImages ]] || echo "$root/data.raw:$root/var/lib/labpilot" ;;
+            ExtensionImages|ExtensionDirectories) [[ $scenario != "recover-$4" ]] || echo "$root/config-extension" ;;
             MainPID) echo "$backend_pid" ;;
             User|Group) echo labpilot ;;
             ActiveState) if [[ $scenario == recover-active ]]; then echo active; else echo inactive; fi ;;
@@ -139,7 +141,7 @@ chmod +x "$tmp/bin/"*
 recovery_cases=(
     recover-empty recover-linked recover-provider recover-existing recover-symlink
     recover-missing-table recover-declined recover-corrupt recover-other-db
-    recover-other-key recover-active
+    recover-other-key recover-active recover-MountImages recover-ExtensionImages recover-ExtensionDirectories
 )
 for scenario in "${recovery_cases[@]}" missing-key missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
     export scenario root="$tmp/$scenario"

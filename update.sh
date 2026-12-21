@@ -39,7 +39,8 @@ check_service_config() {
     local env item database_found=false key_found=false property value
     # Extra environment sources or filesystem mappings can override the URL
     # or change what its absolute path denotes at the next service start.
-    for property in EnvironmentFiles UnsetEnvironment PAMName RootDirectory RootImage BindPaths BindReadOnlyPaths TemporaryFileSystem; do
+    for property in EnvironmentFiles UnsetEnvironment PAMName RootDirectory RootImage \
+        MountImages ExtensionImages ExtensionDirectories BindPaths BindReadOnlyPaths TemporaryFileSystem; do
         value=$(systemctl show --value -p "$property" "$service") || return 1
         [[ -z $value ]] || die "Niet-ondersteunde systemd-instelling: $property"
     done
