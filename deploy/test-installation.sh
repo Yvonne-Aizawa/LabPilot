@@ -58,11 +58,8 @@ for method in compose native; do
     test ! -s "$log"
 done
 
-# Exercise the backend command from the upgrade procedure independently.
-upgrade=$(sed -n '/^3\. Bouw voor een upgrade/{s/.*`\(sudo systemctl daemon-reload[^`]*\)`.*/\1/p;}' deploy/INSTALLATIE.md)
-sh -c "$upgrade"
-test "$(cat "$log")" = $'systemctl daemon-reload\nsystemctl restart labpilot'
-: > "$log"
+# Service and recovery behavior is exercised through deploy/test-update.sh.
+grep -Eq '^3\. .*bestaande native installatie `\./update\.sh`' deploy/INSTALLATIE.md
 
 block 'systemctl is-active' > "$tmp/proxy"
 export active_status=0 validation=1

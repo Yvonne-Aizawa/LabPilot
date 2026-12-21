@@ -26,6 +26,55 @@ healthy() {
     done
 }
 
+check_database_files() {
+    local file
+    for file in "$data/labpilot.db"{,-wal,-shm,-journal}; do
+        sudo test ! -L "$file" && [[ $(sudo realpath -m -- "$file") == "$file" ]] ||
+            die "SQLite-pad valt buiten de ondersteunde vaste installatie: $file"
+    done
+}
+
+check_database_config() {
+    local env item found=false property value
+    # Extra environment sources or filesystem mappings can override the URL
+    # or change what its absolute path denotes at the next service start.
+    for property in EnvironmentFiles UnsetEnvironment PAMName RootDirectory RootImage BindPaths BindReadOnlyPaths TemporaryFileSystem; do
+        value=$(systemctl show --value -p "$property" "$service") || return 1
+        [[ -z $value ]] || die "Niet-ondersteunde systemd-instelling: $property"
+    done
+    value=$(systemctl show --value -p ExecStart "$service") || return 1
+    [[ $value == "{ path=$server ; argv[]=$server ; "* ]] ||
+        die "De unit start de native backend niet rechtstreeks."
+    env=$(systemctl show --value -p Environment "$service") || return 1
+    local -a settings
+    read -ra settings <<< "$env"
+    for item in "${settings[@]}"; do
+        [[ $item =~ ^[a-zA-Z_][a-zA-Z0-9_]*=[a-zA-Z0-9_./:=+-]*$ ]] ||
+            die "Kan de systemd-omgeving niet eenduidig controleren."
+        if [[ $item == LABPILOT_DATABASE_URL=* ]]; then
+            [[ $item == "LABPILOT_DATABASE_URL=sqlite://$data/labpilot.db" ]] ||
+                die "De service gebruikt een niet-ondersteund databasepad."
+            found=true
+        fi
+    done
+    "$found" || die "Het vaste databasepad ontbreekt in de service."
+}
+
+check_running_database() {
+    local pid
+    check_database_config
+    check_database_files
+    pid=$(systemctl show --value -p MainPID "$service")
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || die "Geen actief backendproces."
+    # The running process may predate a drop-in change. Its SQLite pool can
+    # also be idle with no open database descriptor.
+    sudo grep -Fzxq -- "LABPILOT_DATABASE_URL=sqlite://$data/labpilot.db" "/proc/$pid/environ" &&
+        sudo test "/proc/$pid/root$data/labpilot.db" -ef "$data/labpilot.db" ||
+        die "De actieve backend gebruikt een andere database."
+    [[ $(systemctl show --value -p NeedDaemonReload "$service") == no ]] ||
+        die "De systemd-configuratie is gewijzigd."
+}
+
 restore_path() {
     local source=$1 destination=$2 reserve
     reserve=$(sudo mktemp -d "$destination-herstel.XXXXXXXX") || return 1
@@ -49,6 +98,7 @@ recover() {
             sudo systemctl reset-failed "$service" || return 1
         fi
     fi
+    (check_database_config && check_database_files) || return 1
     sudo systemctl start "$service" && healthy
 }
 
@@ -66,6 +116,9 @@ finish() {
             echo "Herstel mislukt. Controleer de installatie en back-up: $backup" >&2
         fi
         status=1
+    fi
+    if [[ $phase == starting ]]; then
+        echo "Start of verificatie mislukt. De actuele database is behouden. Beoordeel handmatig herstel uit $backup." >&2
     fi
     [[ -z $binary ]] || sudo rm -f -- "$binary"
     [[ -z $staging ]] || sudo rm -rf -- "$staging"
@@ -123,10 +176,12 @@ main() {
     sudo cp -R frontend/build/. "$staging/new/"
     sudo chmod -R a+rX "$staging/new"
 
+    check_running_database
     backup=$(sudo mktemp -d "$backups/update.XXXXXXXX")
     echo "Back-upmap: $backup"
     phase=backup
     sudo systemctl stop "$service"
+    check_database_files
     sudo cp -aT "$data" "$backup/data"
     sudo cp -aT "$server" "$backup/server"
     sudo cp -aT "$web" "$backup/web"
@@ -139,6 +194,10 @@ main() {
     sudo mv -T "$binary" "$server"
     sudo install -m 0644 deploy/labpilot.service "$unit"
     sudo systemctl daemon-reload
+    check_database_config
+    check_database_files
+    # Even a failed or interrupted start request may already have admitted writes.
+    phase=starting
     sudo systemctl start "$service"
     healthy || die "Gezondheidscontrole mislukt."
     cmp -s frontend/build/index.html "$web/index.html" &&

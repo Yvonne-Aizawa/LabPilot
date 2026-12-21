@@ -23,8 +23,24 @@ cat > "$tmp/bin/systemctl" <<'SH'
 #!/bin/bash
 set -eu
 case "$1" in
+    show)
+        case "$4" in
+            Environment)
+                db="$root/var/lib/labpilot/labpilot.db"
+                if [[ $scenario == external || ( $scenario == reload && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
+                    db="$root/external.db"
+                fi
+                echo "LABPILOT_DATABASE_URL=sqlite://$db" ;;
+            ExecStart)
+                program="$root/usr/local/bin/labpilot-server"
+                [[ $scenario != wrapper ]] || program=/usr/bin/env
+                echo "{ path=$program ; argv[]=$program ; ignore_errors=no ; }" ;;
+            EnvironmentFiles) [[ $scenario != envfile ]] || echo "$root/env" ;;
+            MainPID) echo "$backend_pid" ;;
+            NeedDaemonReload) echo no ;;
+        esac ;;
     is-active) test -f "$root/active" ;;
-    stop) echo stop >> "$root/events"; rm "$root/active" ;;
+    stop) echo stop >> "$root/events"; rm -f "$root/active" ;;
     start)
         echo start >> "$root/events"
         touch "$root/active"
@@ -36,8 +52,10 @@ with sqlite3.connect(sys.argv[1]) as db:
 PYTHON
             echo migrated >> "$root/events"
             touch "$root/var/lib/labpilot/migration"
+            [[ $scenario != startfail ]] || exit 1
         fi ;;
-    daemon-reload|reset-failed) ;;
+    daemon-reload) touch "$root/reloaded" ;;
+    reset-failed) ;;
     *) exit 1 ;;
 esac
 SH
@@ -49,7 +67,16 @@ case "${!#}" in
         if [[ $scenario == health && -e $root/var/lib/labpilot/migration ]]; then exit 1; fi
         echo '{"status":"ok"}' ;;
     https://test.example/_app/immutable/entry/app.new.js)
-        if [[ $scenario == stale ]]; then echo old; else cat "$root/srv/labpilot/_app/immutable/entry/app.new.js"; fi ;;
+        if [[ $scenario == stale ]]; then
+            python3 - "$root/var/lib/labpilot/labpilot.db" <<'PYTHON'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO users(name) VALUES ('client')")
+PYTHON
+            echo old
+        else
+            cat "$root/srv/labpilot/_app/immutable/entry/app.new.js"
+        fi ;;
     https://test.example/) cat "$root/srv/labpilot/index.html" ;;
     *) exit 1 ;;
 esac
@@ -72,7 +99,7 @@ esac
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in success build empty missing backup health stale; do
+for scenario in success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{.propr,frontend,deploy}}
     repo="$root/repo"
@@ -107,12 +134,26 @@ PYTHON
     local_files=("$root/etc/labpilot/master.key" "$root/etc/caddy/Caddyfile" "$unit.d/local.conf")
     for file in "${local_files[@]}"; do echo local > "$file"; done
     touch "$root/active"
+    cp "$data/labpilot.db" "$root/external.db"
+    case "$scenario" in
+        db-link) ln -sf "$root/external.db" "$data/labpilot.db" ;;
+        wal-link|shm-link|journal-link)
+            sidecar="$data/labpilot.db-${scenario%-link}"
+            echo old > "$root/sidecar"
+            ln -sf "$root/sidecar" "$sidecar" ;;
+    esac
+    active_db="$data/labpilot.db"
+    if [[ $scenario == running-external ]]; then active_db="$root/external.db"; fi
+    LABPILOT_DATABASE_URL="sqlite://$active_db" sleep 60 &
+    export backend_pid=$!
     chmod +x "$repo/update.sh"
     status=0
     "$repo/update.sh" || status=$?
+    kill "$backend_pid"
+    wait "$backend_pid" || true
     test -f "$root/active"
     snapshots=("$root"/var/backups/labpilot/update.*)
-    if [[ $scenario == build || $scenario == empty || $scenario == missing ]]; then
+    if [[ $scenario =~ ^(build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
         test ! -e "${snapshots[0]}"
     else
         test "$(stat -c %a "${snapshots[0]}")" = 700
@@ -121,8 +162,9 @@ PYTHON
             test "$(cat "${snapshots[0]}/data/$file")" = old
         done
     fi
-    if [[ $scenario == success ]]; then
-        test "$status" = 0
+    if [[ $scenario =~ ^(success|startfail|health|stale)$ ]]; then
+        if [[ $scenario == success ]]; then test "$status" = 0; else test "$status" != 0; fi
+        test "$(cat "$root/events")" = $'stop\nstart\nmigrated'
         test "$(cat "$server")" = new
         cmp "$repo/frontend/build/index.html" "$web/index.html"
         test "$(cat "$web/_app/immutable/entry/app.new.js")" = new
@@ -131,7 +173,11 @@ PYTHON
         python3 - "$data/labpilot.db" <<'PYTHON'
 import sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
-    assert db.execute("SELECT name, migrated FROM users").fetchall() == [("beheerder", 1)]
+    import os
+    expected = [("beheerder", 1)]
+    if os.environ["scenario"] == "stale":
+        expected.append(("client", 1))
+    assert db.execute("SELECT name, migrated FROM users ORDER BY rowid").fetchall() == expected
 PYTHON
         test -f "$data/migration"
     else
@@ -142,9 +188,9 @@ PYTHON
         cmp "$root/original.db" "$data/labpilot.db"
         test ! -e "$data/migration"
         case "$scenario" in
-            build|empty|missing) test ! -e "$root/events" ;;
+            build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
             backup) test "$(cat "$root/events")" = $'stop\nstart' ;;
-            health|stale) test "$(cat "$root/events")" = $'stop\nstart\nmigrated\nstop\nstart' ;;
+            reload) test "$(cat "$root/events")" = $'stop\nstop\nstart' ;;
         esac
     fi
     for file in "${local_files[@]}"; do test "$(cat "$file")" = local; done
