@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-export PATH="$tmp/bin:$PATH" LABPILOT_WEB_ADDRESS=https://test.example
+export PATH="$tmp/bin:$PATH"
 mkdir "$tmp/bin"
 cat > "$tmp/bin/git" <<'SH'
 #!/bin/sh
@@ -68,19 +68,35 @@ PYTHON
     *) exit 1 ;;
 esac
 SH
+cat > "$tmp/bin/ss" <<'SH'
+#!/bin/bash
+[[ $* == '-H -ltnp sport = :8081' ]] || exit 1
+echo 'LISTEN 0 128 192.168.1.30:8081 0.0.0.0:* users:(("other",pid=30,fd=5))'
+echo ss >> "$root/discovery"
+if [[ $scenario == scoped ]]; then
+    echo 'LISTEN 0 128 [fe80::20%eth0]:8081 [::]:* users:(("caddy",pid=20,fd=5))'
+else
+    echo 'LISTEN 0 128 192.168.1.20:8081 0.0.0.0:* users:(("caddy",pid=20,fd=5))'
+fi
+if [[ $scenario == ambiguous ]]; then
+    echo 'LISTEN 0 128 192.168.1.21:8081 0.0.0.0:* users:(("caddy",pid=20,fd=6))'
+fi
+SH
 cat > "$tmp/bin/curl" <<'SH'
 #!/bin/bash
 test -f "$root/active" || exit 1
+echo "${!#}" >> "$root/requests"
 case "${!#}" in
-    https://test.example/health)
+    "$expected_origin"/health)
+        [[ $scenario != ambiguous ]] || exit 1
         if [[ $scenario == health && -e $root/var/lib/labpilot/migration ]]; then exit 1; fi
         echo '{"status":"ok"}'
         case "$scenario" in
-            initial-health) exit 18 ;;
+            initial-health|scoped-initial-health) exit 18 ;;
             post-health) [[ ! -e $root/var/lib/labpilot/migration ]] || exit 18 ;;
             recovery-health) [[ ! -e $root/events ]] || exit 18 ;;
         esac ;;
-    https://test.example/_app/immutable/entry/app.new.js)
+    "$expected_origin"/_app/immutable/entry/app.new.js)
         if [[ $scenario == stale ]]; then
             python3 - "$root/var/lib/labpilot/labpilot.db" <<'PYTHON'
 import sqlite3, sys
@@ -91,9 +107,19 @@ PYTHON
         else
             cat "$root/srv/labpilot/_app/immutable/entry/app.new.js"
         fi ;;
-    https://test.example/) cat "$root/srv/labpilot/index.html" ;;
+    "$expected_origin"/)
+        if [[ $scenario == wrong-site ]]; then echo unrelated; else cat "$root/srv/labpilot/index.html"; fi ;;
     *) exit 1 ;;
 esac
+SH
+export real_node
+real_node=$(command -v node)
+cat > "$tmp/bin/node" <<'SH'
+#!/bin/sh
+for arg do
+    case "$arg" in *user:secret*) echo "Credential in Node argument" >&2; exit 1 ;; esac
+done
+exec "$real_node" "$@"
 SH
 cat > "$tmp/bin/npm" <<'SH'
 #!/bin/bash
@@ -129,9 +155,19 @@ echo new > target/release/labpilot-server
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
+for scenario in loopback lan scoped scoped-override wrong-site ambiguous override missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health scoped-initial-health post-health recovery-health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{frontend,deploy}}
+    export expected_origin=https://test.example
+    export LABPILOT_WEB_ADDRESS=$expected_origin
+    case "$scenario" in
+        scoped) unset LABPILOT_WEB_ADDRESS; expected_origin='http://[fe80::20%25eth0]:8081' ;;
+        scoped-override) expected_origin='http://[fe80::20%25eth0]:8081'; LABPILOT_WEB_ADDRESS=$expected_origin ;;
+        lan|wrong-site|backup) unset LABPILOT_WEB_ADDRESS; expected_origin=http://192.168.1.20:8081 ;;
+        loopback|ambiguous) unset LABPILOT_WEB_ADDRESS; expected_origin=http://127.0.0.1:8081 ;;
+        initial-health) LABPILOT_WEB_ADDRESS=https://user:secret@test.example; expected_origin=$LABPILOT_WEB_ADDRESS ;;
+        scoped-initial-health) LABPILOT_WEB_ADDRESS='https://user:secret@[fe80::20%25eth0]:8081'; expected_origin=$LABPILOT_WEB_ADDRESS ;;
+    esac
     repo="$root/repo"
     mkdir -p "$repo/frontend"/{build,.svelte-kit}
     echo old > "$repo/frontend/build/index.html"
@@ -211,8 +247,19 @@ PYTHON
         continue
     fi
     if [[ $scenario == handoff ]]; then test -f "$root/installed-1.86.0"; fi
+    case "$scenario" in
+        loopback|override|scoped-override|initial-health|scoped-initial-health) test ! -e "$root/discovery" ;;
+        lan|scoped|wrong-site|backup|ambiguous)
+            test "$(cat "$root/discovery")" = ss
+            test "$(head -1 "$root/requests")" = http://127.0.0.1:8081/health ;;
+    esac
+    if [[ $scenario =~ ^(ambiguous|wrong-site|initial-health|scoped-initial-health)$ ]]; then
+        grep -Fq "${expected_origin/user:secret@/}" "$root/stderr"
+        grep -Fq 'LABPILOT_WEB_ADDRESS=http://' "$root/stderr"
+        if grep -Fq secret "$root/stderr"; then exit 1; fi
+    fi
     snapshots=("$root"/var/backups/labpilot/update.*)
-    if [[ $scenario =~ ^(initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
+    if [[ $scenario =~ ^(ambiguous|wrong-site|initial-health|scoped-initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
         test ! -e "${snapshots[0]}"
     else
         test "$(stat -c %a "${snapshots[0]}")" = 700
@@ -221,8 +268,8 @@ PYTHON
             test "$(cat "${snapshots[0]}/data/$file")" = old
         done
     fi
-    if [[ $scenario =~ ^(handoff|success|startfail|health|post-health|stale)$ ]]; then
-        if [[ $scenario == success || $scenario == handoff ]]; then test "$status" = 0; else test "$status" != 0; fi
+    if [[ $scenario =~ ^(loopback|lan|scoped|scoped-override|override|handoff|success|startfail|health|post-health|stale)$ ]]; then
+        if [[ $scenario =~ ^(success|handoff|loopback|lan|scoped|scoped-override|override)$ ]]; then test "$status" = 0; else test "$status" != 0; fi
         test "$(cat "$root/events")" = $'stop\nstart\nmigrated'
         test "$(cat "$server")" = new
         cmp "$repo/frontend/build/index.html" "$web/index.html"
@@ -247,10 +294,11 @@ PYTHON
         cmp "$root/original.db" "$data/labpilot.db"
         test ! -e "$data/migration"
         case "$scenario" in
-            initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
+            ambiguous|wrong-site|initial-health|scoped-initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
             recovery-health) grep -Fq "Herstel mislukt." "$root/stderr"
                 test "$(cat "$root/events")" = $'stop\nstart' ;;
-            backup) test "$(cat "$root/events")" = $'stop\nstart' ;;
+            backup) grep -Fq "Vorige installatie herstart en gecontroleerd." "$root/stderr"
+                test "$(cat "$root/events")" = $'stop\nstart' ;;
             reload|reload-key) test "$(stat -c %i "$data/labpilot.db")" = "$db_inode"
                 test "$(cat "$root/events")" = $'stop\nstop\nstart' ;;
         esac
