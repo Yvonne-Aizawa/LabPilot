@@ -35,7 +35,7 @@ select_web_address() {
         url=$LABPILOT_WEB_ADDRESS
         # Log only the origin, even when the override contains credentials.
         display=$(node -e 'try {
-            const raw = process.argv[1];
+            const raw = process.env.LABPILOT_WEB_ADDRESS;
             // WHATWG URL rejects IPv6 zones. Parse the unscoped origin for display only.
             const scoped = raw.match(/^(https?:\/\/)(?:[^@/?#\\]*@)?\[([a-f\d:.]+)(%25[\w.~-]+)\](:\d+)?(?=[/?#]|$)/i);
             if (scoped) {
@@ -47,7 +47,7 @@ select_web_address() {
             const u = new URL(raw);
             if (!["http:", "https:"].includes(u.protocol)) process.exit(1);
             console.log(u.origin);
-        } catch { process.exit(1); }' -- "$url") || die "Ongeldig LABPILOT_WEB_ADDRESS. $hint"
+        } catch { process.exit(1); }') || die "Ongeldig LABPILOT_WEB_ADDRESS. $hint"
     else
         curl_route=(--noproxy '*')
         if healthy; then return; fi

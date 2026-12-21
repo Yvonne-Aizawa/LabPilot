@@ -112,6 +112,15 @@ PYTHON
     *) exit 1 ;;
 esac
 SH
+export real_node
+real_node=$(command -v node)
+cat > "$tmp/bin/node" <<'SH'
+#!/bin/sh
+for arg do
+    case "$arg" in *user:secret*) echo "Credential in Node argument" >&2; exit 1 ;; esac
+done
+exec "$real_node" "$@"
+SH
 cat > "$tmp/bin/npm" <<'SH'
 #!/bin/bash
 set -eu
