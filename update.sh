@@ -17,9 +17,10 @@ backup=
 die() { echo "$*" >&2; exit 1; }
 
 healthy() {
-    local deadline=$((SECONDS + 30))
+    local deadline=$((SECONDS + 30)) response
     until systemctl is-active --quiet "$service" &&
-        [[ $(curl -fs --max-time 2 "${url%/}/health") == '{"status":"ok"}' ]] &&
+        response=$(curl -fs --max-time 2 "${url%/}/health") &&
+        [[ $response == '{"status":"ok"}' ]] &&
         curl -fs --max-time 2 "${url%/}/" | cmp -s "$web/index.html" -; do
         (( SECONDS < deadline )) || return 1
         sleep 1
@@ -166,7 +167,7 @@ deploy_selected_release() {
         die "De bestaande native installatie is onvolledig."
     healthy || die "De huidige installatie is niet bereikbaar via het ingestelde Caddy-adres."
 
-    bash .propr/cargo.sh build --release --locked -p labpilot-server --target-dir target
+    "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" build --release --locked -p labpilot-server --target-dir target
     [[ ! -L frontend ]] || die "Onverwachte symlink: frontend"
     (
         cd frontend

@@ -12,13 +12,16 @@ case "$*" in
     'branch --show-current') echo main ;;
     'status --porcelain --untracked-files=all'|'fetch origin refs/heads/main:refs/remotes/origin/main'|'merge-base --is-ancestor HEAD origin/main') ;;
     'merge --ff-only --no-overwrite-ignore origin/main')
-        if [ "$scenario" = handoff ]; then mv selected.sh update.sh; fi ;;
+        if [ "$scenario" = handoff ]; then
+            mv selected.sh update.sh
+            mv selected-toolchain.toml rust-toolchain.toml
+        fi ;;
     *) exit 1 ;;
 esac
 SH
 cat > "$tmp/bin/sudo" <<'SH'
 #!/bin/bash
-if [[ $scenario == backup && $1 == cp && ${!#} == */unit ]]; then exit 1; fi
+if [[ ( $scenario == backup || $scenario == recovery-health ) && $1 == cp && ${!#} == */unit ]]; then exit 1; fi
 exec "$@"
 SH
 cat > "$tmp/bin/systemctl" <<'SH'
@@ -71,7 +74,12 @@ test -f "$root/active" || exit 1
 case "${!#}" in
     https://test.example/health)
         if [[ $scenario == health && -e $root/var/lib/labpilot/migration ]]; then exit 1; fi
-        echo '{"status":"ok"}' ;;
+        echo '{"status":"ok"}'
+        case "$scenario" in
+            initial-health) exit 18 ;;
+            post-health) [[ ! -e $root/var/lib/labpilot/migration ]] || exit 18 ;;
+            recovery-health) [[ ! -e $root/events ]] || exit 18 ;;
+        esac ;;
     https://test.example/_app/immutable/entry/app.new.js)
         if [[ $scenario == stale ]]; then
             python3 - "$root/var/lib/labpilot/labpilot.db" <<'PYTHON'
@@ -103,11 +111,27 @@ case "$*" in
     *) exit 1 ;;
 esac
 SH
+export CARGO_HOME="$tmp"
+# Model the native Rustup Cargo proxy resolving the pin from its working directory.
+cat > "$CARGO_HOME/bin/cargo" <<'SH'
+#!/bin/bash
+set -eu
+test -f "$root/active"
+test "$PWD" = "$root/repo"
+if [[ $scenario == handoff ]]; then
+    # The proxy must see the selected pin even though only the old pin is installed.
+    grep -Fxq 'channel = "1.86.0"' rust-toolchain.toml
+    touch "$root/installed-1.86.0"
+fi
+test "$*" = "build --release --locked -p labpilot-server --target-dir target"
+mkdir -p target/release
+echo new > target/release/labpilot-server
+SH
 chmod +x "$tmp/bin/"*
 
-for scenario in handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health stale; do
+for scenario in handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
     export scenario root="$tmp/$scenario"
-    mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{.propr,frontend,deploy}}
+    mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{frontend,deploy}}
     repo="$root/repo"
     mkdir -p "$repo/frontend"/{build,.svelte-kit}
     echo old > "$repo/frontend/build/index.html"
@@ -115,12 +139,7 @@ for scenario in handoff configured-key running-key reload-key success build empt
     sed -E "s#^((server|web|data|unit|key|backups)=)/#\1$root/#; s/SECONDS \+ 30/SECONDS + 0/" update.sh > "$repo/update.sh"
     # Fail closed if a path substitution misses.
     [[ $(grep -c "^\(server\|web\|data\|unit\|key\|backups\)=$root/" "$repo/update.sh") == 6 ]]
-    cat > "$repo/.propr/cargo.sh" <<'SH'
-set -eu
-test -f "$root/active"
-mkdir -p target/release
-echo new > target/release/labpilot-server
-SH
+    cp rust-toolchain.toml "$repo/"
     cp deploy/labpilot.service "$repo/deploy/"
     data="$root/var/lib/labpilot"
     web="$root/srv/labpilot"
@@ -153,6 +172,9 @@ PYTHON
     active_key="$root/etc/labpilot/master.key"
     if [[ $scenario == running-key ]]; then active_key="$root/other.key"; fi
     if [[ $scenario == handoff ]]; then
+        printf '%s\n' '[toolchain]' 'channel = "1.85.0"' > "$repo/rust-toolchain.toml"
+        printf '%s\n' '[toolchain]' 'channel = "1.86.0"' > "$repo/selected-toolchain.toml"
+        touch "$root/installed-1.85.0"
         cp "$repo/update.sh" "$repo/selected.sh"
         sed -i '/^deploy_selected_release() {/a\    exit 1' "$repo/update.sh"
         # Another open file description must still be excluded during deployment.
@@ -163,12 +185,14 @@ PYTHON
     export backend_pid=$!
     chmod +x "$repo/update.sh"
     status=0
-    "$repo/update.sh" || status=$?
+    "$repo/update.sh" 2>"$root/stderr" || status=$?
+    cat "$root/stderr" >&2
     kill "$backend_pid"
     wait "$backend_pid" || true
     test -f "$root/active"
+    if [[ $scenario == handoff ]]; then test -f "$root/installed-1.86.0"; fi
     snapshots=("$root"/var/backups/labpilot/update.*)
-    if [[ $scenario =~ ^(configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
+    if [[ $scenario =~ ^(initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|.*-link)$ ]]; then
         test ! -e "${snapshots[0]}"
     else
         test "$(stat -c %a "${snapshots[0]}")" = 700
@@ -177,7 +201,7 @@ PYTHON
             test "$(cat "${snapshots[0]}/data/$file")" = old
         done
     fi
-    if [[ $scenario =~ ^(handoff|success|startfail|health|stale)$ ]]; then
+    if [[ $scenario =~ ^(handoff|success|startfail|health|post-health|stale)$ ]]; then
         if [[ $scenario == success || $scenario == handoff ]]; then test "$status" = 0; else test "$status" != 0; fi
         test "$(cat "$root/events")" = $'stop\nstart\nmigrated'
         test "$(cat "$server")" = new
@@ -203,7 +227,9 @@ PYTHON
         cmp "$root/original.db" "$data/labpilot.db"
         test ! -e "$data/migration"
         case "$scenario" in
-            configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
+            initial-health|configured-key|running-key|build|empty|missing|external|envfile|wrapper|running-external|*-link) test ! -e "$root/events" ;;
+            recovery-health) grep -Fq "Herstel mislukt." "$root/stderr"
+                test "$(cat "$root/events")" = $'stop\nstart' ;;
             backup) test "$(cat "$root/events")" = $'stop\nstart' ;;
             reload|reload-key) test "$(stat -c %i "$data/labpilot.db")" = "$db_inode"
                 test "$(cat "$root/events")" = $'stop\nstop\nstart' ;;
