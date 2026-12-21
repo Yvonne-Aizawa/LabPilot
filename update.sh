@@ -194,9 +194,11 @@ deploy_selected_release() {
     for path in "$data" "$server" "$web" "$unit"; do
         sudo test ! -L "$path" || die "Onverwachte symlink: $path"
     done
-    sudo test -d "$data" && sudo test -f "$data/labpilot.db" &&
-        sudo test -x "$server" && sudo test -f "$unit" && sudo test -s "$key" ||
-        die "De bestaande native installatie is onvolledig."
+    sudo test -d "$data" || die "Datamap ontbreekt of is geen map: $data"
+    sudo test -f "$data/labpilot.db" || die "SQLite-database ontbreekt of is geen regulier bestand: $data/labpilot.db"
+    sudo test -x "$server" || die "Server ontbreekt of is niet uitvoerbaar: $server"
+    sudo test -f "$unit" || die "Systemd-unit ontbreekt of is geen regulier bestand: $unit"
+    sudo test -s "$key" || die "Sleutelbestand ontbreekt of is leeg: $key"
     select_web_address
 
     "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" build --release --locked -p labpilot-server --target-dir target
