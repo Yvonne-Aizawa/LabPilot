@@ -73,7 +73,11 @@ cat > "$tmp/bin/ss" <<'SH'
 [[ $* == '-H -ltnp sport = :8081' ]] || exit 1
 echo 'LISTEN 0 128 192.168.1.30:8081 0.0.0.0:* users:(("other",pid=30,fd=5))'
 echo ss >> "$root/discovery"
-echo 'LISTEN 0 128 192.168.1.20:8081 0.0.0.0:* users:(("caddy",pid=20,fd=5))'
+if [[ $scenario == scoped ]]; then
+    echo 'LISTEN 0 128 [fe80::20%eth0]:8081 [::]:* users:(("caddy",pid=20,fd=5))'
+else
+    echo 'LISTEN 0 128 192.168.1.20:8081 0.0.0.0:* users:(("caddy",pid=20,fd=5))'
+fi
 if [[ $scenario == ambiguous ]]; then
     echo 'LISTEN 0 128 192.168.1.21:8081 0.0.0.0:* users:(("caddy",pid=20,fd=6))'
 fi
@@ -142,12 +146,13 @@ echo new > target/release/labpilot-server
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in loopback lan wrong-site ambiguous override handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
+for scenario in loopback lan scoped wrong-site ambiguous override handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{frontend,deploy}}
     export expected_origin=https://test.example
     export LABPILOT_WEB_ADDRESS=$expected_origin
     case "$scenario" in
+        scoped) unset LABPILOT_WEB_ADDRESS; expected_origin='http://[fe80::20%25eth0]:8081' ;;
         lan|wrong-site|backup) unset LABPILOT_WEB_ADDRESS; expected_origin=http://192.168.1.20:8081 ;;
         loopback|ambiguous) unset LABPILOT_WEB_ADDRESS; expected_origin=http://127.0.0.1:8081 ;;
         initial-health) LABPILOT_WEB_ADDRESS=https://user:secret@test.example; expected_origin=$LABPILOT_WEB_ADDRESS ;;
@@ -213,7 +218,7 @@ PYTHON
     if [[ $scenario == handoff ]]; then test -f "$root/installed-1.86.0"; fi
     case "$scenario" in
         loopback|override|initial-health) test ! -e "$root/discovery" ;;
-        lan|wrong-site|backup|ambiguous)
+        lan|scoped|wrong-site|backup|ambiguous)
             test "$(cat "$root/discovery")" = ss
             test "$(head -1 "$root/requests")" = http://127.0.0.1:8081/health ;;
     esac
@@ -232,8 +237,8 @@ PYTHON
             test "$(cat "${snapshots[0]}/data/$file")" = old
         done
     fi
-    if [[ $scenario =~ ^(loopback|lan|override|handoff|success|startfail|health|post-health|stale)$ ]]; then
-        if [[ $scenario =~ ^(success|handoff|loopback|lan|override)$ ]]; then test "$status" = 0; else test "$status" != 0; fi
+    if [[ $scenario =~ ^(loopback|lan|scoped|override|handoff|success|startfail|health|post-health|stale)$ ]]; then
+        if [[ $scenario =~ ^(success|handoff|loopback|lan|scoped|override)$ ]]; then test "$status" = 0; else test "$status" != 0; fi
         test "$(cat "$root/events")" = $'stop\nstart\nmigrated'
         test "$(cat "$server")" = new
         cmp "$repo/frontend/build/index.html" "$web/index.html"

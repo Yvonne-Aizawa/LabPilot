@@ -50,10 +50,10 @@ select_web_address() {
         case $address in
             0.0.0.0|127.*|'[::]'|'[::1]') address= ;;
         esac
-        if ! [[ $address =~ ^[0-9]+([.][0-9]+){3}$ || $address =~ ^\[[0-9a-fA-F:]+\]$ ]]; then
+        if ! [[ $address =~ ^[0-9]+([.][0-9]+){3}$ || $address =~ ^\[[0-9a-fA-F:]+(%[a-zA-Z0-9._~-]+)?\]$ ]]; then
             die "Geen eenduidige lokale Caddy-binding na de controle van $url. $hint"
         fi
-        url="http://$address:8081"
+        url="http://${address/\%/%25}:8081"
         display=$url
     fi
     healthy || die "Health of startpagina van de huidige installatie klopt niet op $display. $hint"
