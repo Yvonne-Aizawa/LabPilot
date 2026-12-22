@@ -49,6 +49,7 @@ case "$1" in
                 program="$root/usr/local/bin/labpilot-server"
                 [[ $scenario != wrapper ]] || program=/usr/bin/env
                 echo "{ path=$program ; argv[]=$program ; ignore_errors=no ; }" ;;
+            ExecCondition|ExecStartPre) [[ $scenario != "recover-$4" ]] || echo "{ path=/usr/local/bin/restore-db ; argv[]=/usr/local/bin/restore-db ; }" ;;
             EnvironmentFiles) [[ $scenario != envfile ]] || echo "$root/env" ;;
             MountImages) [[ $scenario != recover-MountImages ]] || echo "$root/data.raw:$root/var/lib/labpilot" ;;
             ExtensionImages|ExtensionDirectories) [[ $scenario != "recover-$4" ]] || echo "$root/config-extension" ;;
@@ -141,6 +142,7 @@ chmod +x "$tmp/bin/"*
 recovery_cases=(
     recover-empty recover-linked recover-provider recover-existing recover-symlink
     recover-missing-table recover-declined recover-corrupt recover-other-db
+    recover-ExecCondition recover-ExecStartPre
     recover-other-key recover-active recover-MountImages recover-ExtensionImages recover-ExtensionDirectories
 )
 for scenario in "${recovery_cases[@]}" missing-key missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do

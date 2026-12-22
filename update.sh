@@ -86,10 +86,16 @@ check_running_service() {
 }
 
 recover_missing_key() {
-    local dir=${key%/*} reply state
+    local dir=${key%/*} reply state property value
     echo "Controleer eerst de sleutelback-ups. Typ GEEN SLEUTEL om te bevestigen dat er geen bestaande sleutel beschikbaar is."
     IFS= read -r reply && [[ $reply == 'GEEN SLEUTEL' ]] || die "Herstel afgebroken."
     check_service_config
+    # Startup hooks can replace the inspected database before the backend opens it.
+    for property in ExecCondition ExecStartPre; do
+        value=$(systemctl show --value -p "$property" "$service") ||
+            die "Kan systemd-instelling niet controleren: $property"
+        [[ -z $value ]] || die "Niet-ondersteunde systemd-instelling: $property"
+    done
     [[ $(systemctl show --value -p NeedDaemonReload "$service") == no &&
        $(systemctl show --value -p User "$service") == labpilot &&
        $(systemctl show --value -p Group "$service") == labpilot ]] ||
