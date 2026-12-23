@@ -22,21 +22,38 @@ SH
 cat > "$tmp/bin/sudo" <<'SH'
 #!/bin/bash
 if [[ ( $scenario == backup || $scenario == recovery-health ) && $1 == cp && ${!#} == */unit ]]; then exit 1; fi
+if [[ $1 == -u && $2 == labpilot ]]; then shift 2; fi
+if [[ $1 == python3 ]]; then touch "$root/sqlite-inspected"; fi
+if [[ $1 == stat && $3 == '%U:%G:'* ]]; then
+    [[ $(stat -c '%u:%g' -- "${!#}") == "$(id -u):$(id -g)" ]] || exit 1
+    exec stat -c "labpilot:labpilot:${3#%U:%G:}" -- "${!#}"
+fi
 exec "$@"
 SH
 cat > "$tmp/bin/systemctl" <<'SH'
 #!/bin/bash
 set -eu
 case "$1" in
+    list-dependencies)
+        echo labpilot.service
+        case "$scenario" in
+            recover-data-mount|recover-active-mount) echo data.mount ;;
+            recover-key-mount) echo config.mount ;;
+        esac ;;
     show)
         case "$4" in
+            Where)
+                case "${!#}" in
+                    data.mount) echo "$root/var/lib/labpilot" ;;
+                    config.mount) echo "$root/etc" ;;
+                esac ;;
             Environment)
                 db="$root/var/lib/labpilot/labpilot.db"
-                if [[ $scenario == external || ( $scenario == reload && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
+                if [[ $scenario == recover-other-db || $scenario == external || ( $scenario == reload && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
                     db="$root/external.db"
                 fi
                 key="$root/etc/labpilot/master.key"
-                if [[ $scenario == configured-key || ( $scenario == reload-key && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
+                if [[ $scenario == recover-other-key || $scenario == configured-key || ( $scenario == reload-key && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
                     key="$root/other.key"
                 fi
                 echo "LABPILOT_DATABASE_URL=sqlite://$db LABPILOT_MASTER_KEY_FILE=$key" ;;
@@ -44,8 +61,13 @@ case "$1" in
                 program="$root/usr/local/bin/labpilot-server"
                 [[ $scenario != wrapper ]] || program=/usr/bin/env
                 echo "{ path=$program ; argv[]=$program ; ignore_errors=no ; }" ;;
+            ExecCondition|ExecStartPre) [[ $scenario != "recover-$4" ]] || echo "{ path=/usr/local/bin/restore-db ; argv[]=/usr/local/bin/restore-db ; }" ;;
             EnvironmentFiles) [[ $scenario != envfile ]] || echo "$root/env" ;;
+            MountImages) [[ $scenario != recover-MountImages ]] || echo "$root/data.raw:$root/var/lib/labpilot" ;;
+            ExtensionImages|ExtensionDirectories) [[ $scenario != "recover-$4" ]] || echo "$root/config-extension" ;;
             MainPID) echo "$backend_pid" ;;
+            User|Group) echo labpilot ;;
+            ActiveState) if [[ $scenario == recover-active || ( $scenario == recover-active-mount && ${!#} == *.mount ) ]]; then echo active; else echo inactive; fi ;;
             NeedDaemonReload) echo no ;;
         esac ;;
     is-active) test -f "$root/active" ;;
@@ -129,7 +151,14 @@ echo new > target/release/labpilot-server
 SH
 chmod +x "$tmp/bin/"*
 
-for scenario in missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
+recovery_cases=(
+    recover-empty recover-linked recover-provider recover-existing recover-symlink
+    recover-missing-table recover-declined recover-corrupt recover-other-db
+    recover-data-mount recover-key-mount recover-active-mount
+    recover-ExecCondition recover-ExecStartPre
+    recover-other-key recover-active recover-MountImages recover-ExtensionImages recover-ExtensionDirectories
+)
+for scenario in "${recovery_cases[@]}" missing-key missing-db nonexec-server empty-key handoff configured-key running-key reload-key success build empty missing external envfile wrapper running-external db-link wal-link shm-link journal-link reload backup startfail health initial-health post-health recovery-health stale; do
     export scenario root="$tmp/$scenario"
     mkdir -p "$root"/{usr/local/bin,var/lib/labpilot,srv/labpilot,var/backups,etc/caddy,etc/labpilot,etc/systemd/system/labpilot.service.d,repo/{frontend,deploy}}
     repo="$root/repo"
@@ -151,6 +180,47 @@ with sqlite3.connect(sys.argv[1]) as db:
     db.execute("CREATE TABLE users(name TEXT)")
     db.execute("INSERT INTO users VALUES ('beheerder')")
 PYTHON
+    if [[ $scenario == recover-* ]]; then
+        cp deploy/generate-master-key.sh "$repo/deploy/"
+        key="$root/etc/labpilot/master.key"
+        chmod 0700 "${key%/*}"
+        reply="GEEN SLEUTEL"
+        python3 - "$data/labpilot.db" "$scenario" <<'PYTEST'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("CREATE TABLE credential_key(id INTEGER)")
+    if sys.argv[2] != "recover-missing-table":
+        db.execute("CREATE TABLE provider_credentials(id INTEGER)")
+    if sys.argv[2] == "recover-linked":
+        db.execute("INSERT INTO credential_key VALUES (1)")
+    if sys.argv[2] == "recover-provider":
+        db.execute("INSERT INTO provider_credentials VALUES (1)")
+PYTEST
+        case "$scenario" in
+            recover-existing) echo original > "$key" ;;
+            recover-symlink) ln -s missing "$key" ;;
+            recover-declined) reply=nee ;;
+            recover-corrupt) echo beschadigd > "$data/labpilot.db" ;;
+        esac
+        cp "$data/labpilot.db" "$root/before.db"
+        status=0
+        bash "$repo/update.sh" --herstel-master-key <<< "$reply" || status=$?
+        cmp "$root/before.db" "$data/labpilot.db"
+        if [[ $scenario == recover-empty || $scenario == recover-active-mount ]]; then
+            [[ $status == 0 && $(stat -c '%a:%s' "$key") == 600:32 ]]
+        else
+            [[ $status != 0 ]]
+            if [[ $scenario == recover-data-mount || $scenario == recover-key-mount ]]; then
+                [[ ! -e $root/sqlite-inspected ]]
+            fi
+            case "$scenario" in
+                recover-existing) [[ $(cat "$key") == original ]] ;;
+                recover-symlink) [[ $(readlink "$key") == missing ]] ;;
+                *) [[ ! -e $key && ! -L $key ]] ;;
+            esac
+        fi
+        continue
+    fi
     cp "$data/labpilot.db" "$root/original.db"
     for file in "$data"/{labpilot.db-wal,labpilot.db-shm,.userdata} "$web"/{index.html,obsolete} "$server" "$unit"; do
         echo old > "$file"
@@ -189,6 +259,9 @@ PYTHON
         nonexec-server)
             chmod -x "$server"
             expected_error="Server ontbreekt of is niet uitvoerbaar: $server" ;;
+        missing-key)
+            rm "$active_key"
+            expected_error="Sleutel ontbreekt: $active_key. Zie deploy/INSTALLATIE.md en start zo nodig afzonderlijk ./update.sh --herstel-master-key." ;;
         empty-key)
             : > "$active_key"
             expected_error="Sleutelbestand ontbreekt of is leeg: $active_key" ;;

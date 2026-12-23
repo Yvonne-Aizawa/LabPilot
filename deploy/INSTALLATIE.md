@@ -163,6 +163,14 @@ Het script vergrendelt de update voor de hele host, haalt `origin/main` op en we
 
 Het script publiceert de nieuwe webmap, binary en basisunit. Caddy, systemd-drop-ins en de sleutel blijven op hun bestaande pad. Na de start controleert het script via Caddy de healthrespons en vergelijkt het de startpagina met het geïnstalleerde bestand. Bij de nieuwe versie vergelijkt het ook de geïnstalleerde startpagina en de via Caddy opgehaalde JavaScript-entry met de verse build. Een mislukte back-up leidt tot een herstart van de oude installatie. Bij een publicatiefout vóór de startopdracht herstelt het script de binary, webmap en unit met behoud van de onaangeroerde datamap en controleert het de herstart. Vanaf de startopdracht kan de backend schrijfacties hebben bevestigd. Bij een start- of verificatiefout geeft het script een foutcode en bewaart het de actuele database. Beoordeel de logs en bewaar de actuele gegevens voordat je beslist of je de koude kopie terugzet. Controleer na succes ook het inloggen en de bestaande providergegevens.
 
+### Een ontbrekende master.key bij een bestaande native installatie
+
+Zoek eerst de sleutel die bij deze database hoort, ook in de afzonderlijke sleutelback-up. Is die beschikbaar, herstel hem op `/etc/labpilot/master.key` met eigenaar `labpilot:labpilot` en rechten `0600`. Bij een bestaande koppeling of opgeslagen providergegevens is de oorspronkelijke sleutel vereist.
+
+Ontbreekt elke sleutelkopie, sluit dan alle andere databaseschrijvers en stop de backend met `sudo systemctl stop labpilot`. Voer vanuit de checkout als gewone gebruiker `./update.sh --herstel-master-key` uit en bevestig met `GEEN SLEUTEL`. Deze afzonderlijke stap vereist Python 3 met SQLite. Hij controleert de geladen unit, database en sleutellocatie en leest beide sleuteltabellen alleen-lezen. Alleen bij twee lege tabellen maakt het serviceaccount de sleutel aan.
+
+Bewaar na succes een kopie van het 32-byte bestand op afzonderlijke beveiligde opslag en noteer bij welke database de kopie hoort. Start de backend met `sudo systemctl start labpilot`, controleer de gezondheid en voer opnieuw `./update.sh` uit.
+
 ### Handmatig herstel uit een updateback-up
 
 Gebruik na een afgebroken update of mislukt automatisch herstel de gemelde complete back-up met de bijbehorende bestaande sleutel. Sluit andere schrijvers en wacht tot het updatescript is afgesloten. Vul het juiste pad in en voer dit blok uit in Bash. De vervangen onderdelen blijven in privémappen naast de oorspronkelijke paden staan.
