@@ -23,6 +23,7 @@ cat > "$tmp/bin/sudo" <<'SH'
 #!/bin/bash
 if [[ ( $scenario == backup || $scenario == recovery-health ) && $1 == cp && ${!#} == */unit ]]; then exit 1; fi
 if [[ $1 == -u && $2 == labpilot ]]; then shift 2; fi
+if [[ $1 == python3 ]]; then touch "$root/sqlite-inspected"; fi
 if [[ $1 == stat && $3 == '%U:%G:'* ]]; then
     [[ $(stat -c '%u:%g' -- "${!#}") == "$(id -u):$(id -g)" ]] || exit 1
     exec stat -c "labpilot:labpilot:${3#%U:%G:}" -- "${!#}"
@@ -33,8 +34,19 @@ cat > "$tmp/bin/systemctl" <<'SH'
 #!/bin/bash
 set -eu
 case "$1" in
+    list-dependencies)
+        echo labpilot.service
+        case "$scenario" in
+            recover-data-mount|recover-active-mount) echo data.mount ;;
+            recover-key-mount) echo config.mount ;;
+        esac ;;
     show)
         case "$4" in
+            Where)
+                case "${!#}" in
+                    data.mount) echo "$root/var/lib/labpilot" ;;
+                    config.mount) echo "$root/etc" ;;
+                esac ;;
             Environment)
                 db="$root/var/lib/labpilot/labpilot.db"
                 if [[ $scenario == recover-other-db || $scenario == external || ( $scenario == reload && -f $root/reloaded && $(cat "$root/etc/systemd/system/labpilot.service") != old ) ]]; then
@@ -55,7 +67,7 @@ case "$1" in
             ExtensionImages|ExtensionDirectories) [[ $scenario != "recover-$4" ]] || echo "$root/config-extension" ;;
             MainPID) echo "$backend_pid" ;;
             User|Group) echo labpilot ;;
-            ActiveState) if [[ $scenario == recover-active ]]; then echo active; else echo inactive; fi ;;
+            ActiveState) if [[ $scenario == recover-active || ( $scenario == recover-active-mount && ${!#} == *.mount ) ]]; then echo active; else echo inactive; fi ;;
             NeedDaemonReload) echo no ;;
         esac ;;
     is-active) test -f "$root/active" ;;
@@ -142,6 +154,7 @@ chmod +x "$tmp/bin/"*
 recovery_cases=(
     recover-empty recover-linked recover-provider recover-existing recover-symlink
     recover-missing-table recover-declined recover-corrupt recover-other-db
+    recover-data-mount recover-key-mount recover-active-mount
     recover-ExecCondition recover-ExecStartPre
     recover-other-key recover-active recover-MountImages recover-ExtensionImages recover-ExtensionDirectories
 )
@@ -193,10 +206,13 @@ PYTEST
         status=0
         bash "$repo/update.sh" --herstel-master-key <<< "$reply" || status=$?
         cmp "$root/before.db" "$data/labpilot.db"
-        if [[ $scenario == recover-empty ]]; then
+        if [[ $scenario == recover-empty || $scenario == recover-active-mount ]]; then
             [[ $status == 0 && $(stat -c '%a:%s' "$key") == 600:32 ]]
         else
             [[ $status != 0 ]]
+            if [[ $scenario == recover-data-mount || $scenario == recover-key-mount ]]; then
+                [[ ! -e $root/sqlite-inspected ]]
+            fi
             case "$scenario" in
                 recover-existing) [[ $(cat "$key") == original ]] ;;
                 recover-symlink) [[ $(readlink "$key") == missing ]] ;;

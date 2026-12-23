@@ -85,6 +85,25 @@ check_running_service() {
         die "De systemd-configuratie is gewijzigd."
 }
 
+check_recovery_mounts() {
+    local dependencies mount_unit where
+    # RequiresMountsFor is resolved by systemd into dependencies on actual
+    # mount units, including mounts above the configured path.
+    dependencies=$(systemctl list-dependencies --all --plain --no-legend --no-pager "$service") ||
+        die "Kan de mountafhankelijkheden van de service niet controleren."
+    while IFS= read -r mount_unit; do
+        [[ $mount_unit == *.mount ]] || continue
+        where=$(systemctl show --value -p Where -- "$mount_unit") &&
+            [[ $where == /* ]] || die "Kan het mountpad van $mount_unit niet bepalen."
+        if [[ $data/labpilot.db != "$where" && $data/labpilot.db != "${where%/}"/* &&
+              $key != "$where" && $key != "${where%/}"/* ]]; then
+            continue
+        fi
+        [[ $(systemctl show --value -p ActiveState -- "$mount_unit") == active ]] ||
+            die "Vereiste mount is niet actief: $mount_unit"
+    done <<< "$dependencies"
+}
+
 recover_missing_key() {
     local dir=${key%/*} reply state property value
     echo "Controleer eerst de sleutelback-ups. Typ GEEN SLEUTEL om te bevestigen dat er geen bestaande sleutel beschikbaar is."
@@ -102,6 +121,7 @@ recover_missing_key() {
         die "De geladen serviceconfiguratie wijkt af van de native installatie."
     [[ $(systemctl show --value -p ActiveState "$service") == inactive ]] ||
         die "Stop eerst de backend met sudo systemctl stop labpilot."
+    check_recovery_mounts
     check_database_files
     sudo test -f "$data/labpilot.db" || die "De bestaande SQLite-database ontbreekt."
     [[ $(sudo realpath -m -- "$dir") == "$dir" ]] &&
